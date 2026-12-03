@@ -1285,6 +1285,11 @@ namespace MediaPlayerCore.YtDlp
         {
             if (!IsAvailable()) return false;
 
+            if (StreamProxy.IsRunningUnderWine)
+            {
+                return await UpdateWineYtDlpAsync();
+            }
+
             try
             {
                 OnStatusUpdate?.Invoke(this, "Updating yt-dlp...");
@@ -1304,6 +1309,12 @@ namespace MediaPlayerCore.YtDlp
             "https://github.com/denoland/deno/releases/download/v2.8.2/deno-x86_64-pc-windows-msvc.zip";
         private const string YtDlpDownloadUrl =
           "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+        private const string YtDlpWinZipUrl =
+          "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip";
+        private const string YtDlpLatestReleaseUrl =
+          "https://github.com/yt-dlp/yt-dlp/releases/latest";
+        private static readonly SemaphoreSlim _wineYtDlpGate = new(1, 1);
+        private string YtDlpInternalDir => Path.Combine(PluginDir, "_internal");
         private const string ChromeCookieUnlockUrl =
           "https://github.com/seproDev/yt-dlp-ChromeCookieUnlock/releases/latest/download/yt-dlp-ChromeCookieUnlock.zip";
 
@@ -1319,7 +1330,9 @@ namespace MediaPlayerCore.YtDlp
         /// </summary>
         public async Task EnsureAvailableAsync()
         {
-            if (!IsAvailable())
+            // Under Wine, a one-file yt-dlp.exe (no _internal folder next to it) cannot start,
+            // so replace it with the unpacked build. Windows keeps the original behaviour.
+            if (!IsAvailable() || (StreamProxy.IsRunningUnderWine && !Directory.Exists(YtDlpInternalDir)))
             {
                 await DownloadYtDlp();
             }
@@ -1357,7 +1370,143 @@ namespace MediaPlayerCore.YtDlp
         /// </summary>
         private async Task DownloadYtDlp()
         {
+            if (StreamProxy.IsRunningUnderWine)
+            {
+                await InstallWineYtDlpAsync();
+                return;
+            }
+
             await DownloadFile(YtDlpDownloadUrl, _ytDlpPath, "yt-dlp");
+        }
+
+        /// <summary>
+        /// Wine only: the one-file yt-dlp.exe (PyInstaller) refuses to start under Wine, because
+        /// Wine's _wtempnam keeps only 3 letters of the "_MEI..." temp folder prefix and the
+        /// PyInstaller bootloader's security check then rejects the folder name.
+        /// The unpacked build (yt-dlp_win.zip: yt-dlp.exe + _internal) needs no temp folder.
+        /// </summary>
+        private async Task<bool> InstallWineYtDlpAsync()
+        {
+            await _wineYtDlpGate.WaitAsync().ConfigureAwait(false);
+            string zipPath = Path.Combine(PluginDir, "yt-dlp_win.zip");
+            string stagingDir = Path.Combine(PluginDir, "yt-dlp_win-new");
+            string oldInternalDir = YtDlpInternalDir + ".old";
+            try
+            {
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+                await DownloadFile(YtDlpWinZipUrl, zipPath, "yt-dlp (Wine build)").ConfigureAwait(false);
+                if (!File.Exists(zipPath))
+                {
+                    return false; // DownloadFile already reported the error
+                }
+
+                await Task.Run(() =>
+                {
+                    if (Directory.Exists(stagingDir)) Directory.Delete(stagingDir, true);
+                    ZipFile.ExtractToDirectory(zipPath, stagingDir);
+
+                    string newExe = Path.Combine(stagingDir, "yt-dlp.exe");
+                    string newInternal = Path.Combine(stagingDir, "_internal");
+                    if (!File.Exists(newExe) || !Directory.Exists(newInternal))
+                    {
+                        throw new Exception("yt-dlp_win.zip does not contain yt-dlp.exe and _internal.");
+                    }
+
+                    // Swap _internal so a failure never leaves yt-dlp without its files.
+                    if (Directory.Exists(oldInternalDir)) Directory.Delete(oldInternalDir, true);
+                    bool hadOld = Directory.Exists(YtDlpInternalDir);
+                    if (hadOld) Directory.Move(YtDlpInternalDir, oldInternalDir);
+                    try
+                    {
+                        Directory.Move(newInternal, YtDlpInternalDir);
+                        File.Copy(newExe, _ytDlpPath, overwrite: true);
+                    }
+                    catch
+                    {
+                        if (hadOld && !Directory.Exists(YtDlpInternalDir) && Directory.Exists(oldInternalDir))
+                        {
+                            Directory.Move(oldInternalDir, YtDlpInternalDir);
+                        }
+                        throw;
+                    }
+
+                    try { if (Directory.Exists(oldInternalDir)) Directory.Delete(oldInternalDir, true); } catch { }
+                    try { Directory.Delete(stagingDir, true); } catch { }
+                    try { File.Delete(zipPath); } catch { }
+                }).ConfigureAwait(false);
+
+                OnStatusUpdate?.Invoke(this, "yt-dlp (Wine build) installed.");
+                return true;
+            }
+            catch (Exception e)
+            {
+                OnError?.Invoke(this, new Exception("Failed to install yt-dlp (Wine build): " + e.Message, e));
+                return false;
+            }
+            finally
+            {
+                _wineYtDlpGate.Release();
+            }
+        }
+
+        /// <summary>
+        /// Wine only: the unpacked build cannot self-update (yt-dlp -U refuses "win_dir" builds),
+        /// so compare the installed version with the latest release and re-install when they differ.
+        /// </summary>
+        private async Task<bool> UpdateWineYtDlpAsync()
+        {
+            try
+            {
+                OnStatusUpdate?.Invoke(this, "Checking for yt-dlp updates (Wine build)...");
+                string? latest = await GetLatestYtDlpVersionAsync().ConfigureAwait(false);
+                if (string.IsNullOrEmpty(latest))
+                {
+                    OnStatusUpdate?.Invoke(this, "Could not check the latest yt-dlp version; keeping the installed one.");
+                    return false;
+                }
+
+                string current = string.Empty;
+                try
+                {
+                    current = (await RunYtDlp("--version", withCommonArgs: false).ConfigureAwait(false)).Trim();
+                }
+                catch
+                {
+                    // Installed copy does not run: re-install below.
+                }
+
+                if (string.Equals(current, latest, StringComparison.Ordinal))
+                {
+                    OnStatusUpdate?.Invoke(this, $"yt-dlp is up to date ({current}).");
+                    return true;
+                }
+
+                OnStatusUpdate?.Invoke(this, $"Updating yt-dlp {(current.Length > 0 ? current : "(unknown)")} -> {latest} (Wine build)...");
+                return await InstallWineYtDlpAsync().ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                OnError?.Invoke(this, e);
+                return false;
+            }
+        }
+
+        /// <summary>Reads the latest yt-dlp release tag from the GitHub "latest release" redirect.</summary>
+        private static async Task<string?> GetLatestYtDlpVersionAsync()
+        {
+            using var httpClient = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("XivMediaPlayer/1.0");
+            using var response = await httpClient.GetAsync(YtDlpLatestReleaseUrl, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            string? path = response.RequestMessage?.RequestUri?.AbsolutePath;
+            const string marker = "/releases/tag/";
+            int index = path?.IndexOf(marker, StringComparison.Ordinal) ?? -1;
+            if (path == null || index < 0)
+            {
+                return null;
+            }
+
+            string tag = path.Substring(index + marker.Length).Trim('/');
+            return tag.Length > 0 ? tag : null;
         }
 
         /// <summary>
@@ -2006,7 +2155,8 @@ namespace MediaPlayerCore.YtDlp
             {
                 $"player_client={clients}",
                 "player_js_version=actual",
-                "player_js_variant=main",
+                // player_js_variant is left to yt-dlp's default ("tv"): forcing "main" breaks
+                // n-challenge solving on YouTube's current player (yt-dlp/yt-dlp#18123).
             };
 
             if (_bgutilServerReady)
@@ -2031,7 +2181,8 @@ namespace MediaPlayerCore.YtDlp
             {
                 $"player_client={clients}",
                 "player_js_version=actual",
-                "player_js_variant=main",
+                // player_js_variant is left to yt-dlp's default ("tv"): forcing "main" breaks
+                // n-challenge solving on YouTube's current player (yt-dlp/yt-dlp#18123).
             };
 
             if (_bgutilServerReady)

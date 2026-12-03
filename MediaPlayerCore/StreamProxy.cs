@@ -32,6 +32,9 @@ namespace MediaPlayerCore
         /// never be started there.
         /// </summary>
         public static bool IsAvailable => !IsWineRuntime;
+
+        /// <summary>True when the game runs under Wine/Proton (Linux, Steam Deck, macOS).</summary>
+        public static bool IsRunningUnderWine => IsWineRuntime;
         public static string TransportName => IsWineRuntime ? "TcpListener (Wine-compatible)" : "HttpListener";
 
         public class ProxySession
