@@ -3431,6 +3431,13 @@ namespace MediaPlayerCore.YtDlp
             {
                 if (File.Exists(BgutilReadyMarker))
                 {
+                    if (StreamProxy.IsRunningUnderWine && !File.Exists(BgutilWineLinksMarker))
+                    {
+                        // Existing install made before the Wine link fix: convert once.
+                        KillPluginDenoProcesses();
+                        FixWineRelativeLinks();
+                    }
+
                     return true;
                 }
 
@@ -3472,8 +3479,169 @@ namespace MediaPlayerCore.YtDlp
                 return false;
             }
 
+            if (StreamProxy.IsRunningUnderWine)
+            {
+                FixWineRelativeLinks();
+            }
+
             File.WriteAllText(BgutilReadyMarker, DateTime.UtcNow.ToString("O"));
             return true;
+        }
+
+        private string BgutilWineLinksMarker => Path.Combine(BgutilNodeModulesDir, ".xivmp-wine-links-v1");
+        private string BgutilWineLinksReport => Path.Combine(BgutilServerWorkDir, "xivmp-wine-links.txt");
+
+        /// <summary>
+        /// Wine only. deno install creates node_modules with relative folder links (e.g. ..\..\.deno\pkg).
+        /// Wine resolves relative folder links to the wrong folder, so the helper fails with
+        /// "Could not find package ...". Absolute links work, so every relative link is recreated
+        /// with the same target as an absolute path. No extra disk space is used.
+        /// </summary>
+        private void FixWineRelativeLinks()
+        {
+            const int maxDepth = 64;
+            const int maxFolders = 200_000;
+            int foldersWalked = 0, links = 0, converted = 0, alreadyAbsolute = 0, missing = 0, errors = 0;
+            var problems = new List<string>();
+            void Problem(string text)
+            {
+                if (problems.Count < 10) problems.Add(text);
+            }
+
+            if (!Directory.Exists(BgutilNodeModulesDir))
+            {
+                return;
+            }
+
+            var stack = new Stack<(DirectoryInfo Dir, int Depth)>();
+            stack.Push((new DirectoryInfo(BgutilNodeModulesDir), 0));
+            while (stack.Count > 0)
+            {
+                var (dir, depth) = stack.Pop();
+                if (++foldersWalked > maxFolders)
+                {
+                    errors++;
+                    Problem($"Stopped: more than {maxFolders} folders.");
+                    break;
+                }
+
+                IEnumerable<FileSystemInfo> entries;
+                try
+                {
+                    entries = dir.EnumerateFileSystemInfos().ToList();
+                }
+                catch (Exception ex)
+                {
+                    errors++;
+                    Problem($"List failed: {dir.FullName}: {ex.Message}");
+                    continue;
+                }
+
+                foreach (FileSystemInfo entry in entries)
+                {
+                    string? target;
+                    try
+                    {
+                        target = entry.LinkTarget;
+                    }
+                    catch (Exception ex)
+                    {
+                        errors++;
+                        Problem($"Read link failed: {entry.FullName}: {ex.Message}");
+                        continue;
+                    }
+
+                    if (target == null)
+                    {
+                        // Real folder: walk into it. Never walk into links.
+                        if (entry is DirectoryInfo subDir && depth + 1 <= maxDepth)
+                        {
+                            stack.Push((subDir, depth + 1));
+                        }
+
+                        continue;
+                    }
+
+                    links++;
+                    if (Path.IsPathRooted(target))
+                    {
+                        alreadyAbsolute++;
+                        continue;
+                    }
+
+                    bool isDir = entry is DirectoryInfo;
+                    string absolute;
+                    try
+                    {
+                        absolute = Path.GetFullPath(Path.Combine(dir.FullName, target));
+                    }
+                    catch (Exception ex)
+                    {
+                        errors++;
+                        Problem($"Bad target: {entry.FullName} -> {target}: {ex.Message}");
+                        continue;
+                    }
+
+                    if (isDir ? !Directory.Exists(absolute) : !File.Exists(absolute))
+                    {
+                        missing++;
+                        Problem($"Target missing: {entry.FullName} -> {absolute}");
+                        continue;
+                    }
+
+                    try
+                    {
+                        // Non-recursive delete: removes only the link, never the target's files.
+                        if (isDir) Directory.Delete(entry.FullName, false);
+                        else File.Delete(entry.FullName);
+                    }
+                    catch (Exception ex)
+                    {
+                        errors++;
+                        Problem($"Delete link failed: {entry.FullName}: {ex.Message}");
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (isDir) Directory.CreateSymbolicLink(entry.FullName, absolute);
+                        else File.CreateSymbolicLink(entry.FullName, absolute);
+                        converted++;
+                    }
+                    catch (Exception ex)
+                    {
+                        errors++;
+                        Problem($"Create link failed: {entry.FullName} -> {absolute}: {ex.Message}");
+                        // Put the original relative link back so nothing is lost.
+                        try
+                        {
+                            if (isDir) Directory.CreateSymbolicLink(entry.FullName, target);
+                            else File.CreateSymbolicLink(entry.FullName, target);
+                        }
+                        catch { }
+                    }
+                }
+            }
+
+            string summary =
+                $"Wine link fix {DateTime.Now:yyyy-MM-dd HH:mm:ss}: folders walked {foldersWalked}, links {links}, " +
+                $"converted {converted}, already absolute {alreadyAbsolute}, missing {missing}, errors {errors}";
+            try
+            {
+                File.WriteAllText(BgutilWineLinksReport,
+                    summary + Environment.NewLine + string.Join(Environment.NewLine, problems) + Environment.NewLine);
+            }
+            catch { }
+
+            if (missing == 0 && errors == 0)
+            {
+                try { File.WriteAllText(BgutilWineLinksMarker, DateTime.UtcNow.ToString("O")); } catch { }
+                OnStatusUpdate?.Invoke(this, summary);
+            }
+            else
+            {
+                OnError?.Invoke(this, new Exception(summary + Environment.NewLine + string.Join(Environment.NewLine, problems)));
+            }
         }
 
         private void StartBgutilServerProcess()
