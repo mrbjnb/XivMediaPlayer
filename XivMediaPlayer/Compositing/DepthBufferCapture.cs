@@ -137,6 +137,9 @@ float PS(VS_OUT input) : SV_TARGET {
           _texFormat != texDesc.Format ||
           _sampleCount != texDesc.SampleDescription.Count ||
           _sampleQuality != texDesc.SampleDescription.Quality) {
+        Diagnostics.DrawDiagnostics.DepthRecreate++;
+        Diagnostics.DrawDiagnostics.Event(
+          $"depth copy recreated {_texWidth}x{_texHeight} {_texFormat} ms{_sampleCount} -> {texDesc.Width}x{texDesc.Height} {texDesc.Format} ms{texDesc.SampleDescription.Count}");
           
         _depthCopy?.Dispose();
         _depthCopyDSV?.Dispose();
@@ -199,6 +202,9 @@ float PS(VS_OUT input) : SV_TARGET {
     /// <summary>
     /// Call at the very start of OnDraw. Copies the game's depth buffer.
     /// </summary>
+    private int _diagInfoW = -1, _diagInfoH = -1;
+    private float _diagInfoRw = -1, _diagInfoRh = -1;
+
     public void BeginFrame() {
       if (!_initialized || _disposed) return;
 
@@ -217,13 +223,21 @@ float PS(VS_OUT input) : SV_TARGET {
           }
         }
 
-        if (_gameDepthTexturePtr == IntPtr.Zero) return;
+        if (_gameDepthTexturePtr == IntPtr.Zero) { Diagnostics.DrawDiagnostics.DepthNoPtr++; return; }
 
         System.Runtime.InteropServices.Marshal.AddRef(_gameDepthTexturePtr);
         using var depthTexture = new ID3D11Texture2D(_gameDepthTexturePtr);
         CopyDepthBuffer(depthTexture);
         ReadDepthToArray();
+        Diagnostics.DrawDiagnostics.DepthOk++;
+        if (_depthData == null) Diagnostics.DrawDiagnostics.DepthDataNull++;
+        if (_diagInfoW != _texWidth || _diagInfoH != _texHeight || _diagInfoRw != RenderWidth || _diagInfoRh != RenderHeight) {
+          _diagInfoW = _texWidth; _diagInfoH = _texHeight; _diagInfoRw = RenderWidth; _diagInfoRh = RenderHeight;
+          Diagnostics.DrawDiagnostics.DepthInfo = $"{_texWidth}x{_texHeight}@{RenderWidth:F0}x{RenderHeight:F0}";
+        }
       } catch (Exception e) {
+        Diagnostics.DrawDiagnostics.DepthError++;
+        Diagnostics.DrawDiagnostics.Event($"depth BeginFrame error: {e.Message}");
         _debugInfo = $"BeginFrame Error: {e.Message}";
       }
     }
@@ -253,12 +267,13 @@ float PS(VS_OUT input) : SV_TARGET {
         for (int i = 0; i < ReadbackRingSize; i++) {
           int slot = (_readbackWriteIndex + i) % ReadbackRingSize;
           if (!_readbackPending[slot]) continue;
-          if (!TryReadSlot(slot)) break; // still in flight; newer slots won't be ready either
+          if (!TryReadSlot(slot)) { Diagnostics.DrawDiagnostics.RbStill++; break; } // still in flight; newer slots won't be ready either
+          Diagnostics.DrawDiagnostics.RbRead++;
         }
 
         // 2. Queue this frame's downsample + copy into the next free slot.
         int writeSlot = _readbackWriteIndex;
-        if (_readbackPending[writeSlot]) return; // GPU is far behind; skip queuing this frame
+        if (_readbackPending[writeSlot]) { Diagnostics.DrawDiagnostics.RbSkip++; return; } // GPU is far behind; skip queuing this frame
 
         var savedRTVs = new ID3D11RenderTargetView[1];
         _context.OMGetRenderTargets(1, savedRTVs, out ID3D11DepthStencilView savedDSV);
@@ -286,6 +301,7 @@ float PS(VS_OUT input) : SV_TARGET {
         _context.CopyResource(_readbackRing[writeSlot], _smallDepth);
         _readbackPending[writeSlot] = true;
         _readbackWriteIndex = (writeSlot + 1) % ReadbackRingSize;
+        Diagnostics.DrawDiagnostics.RbQueued++;
       } catch (Exception e) {
         _debugInfo = $"ReadDepth Error: {e.Message}";
       }

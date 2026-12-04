@@ -703,6 +703,12 @@ namespace XivMediaPlayer
             InitializeLocalization();
             RefreshDiagnosticReportEligibility();
 
+            // DIAGNOSTIC BUILD: per-second drawing numbers for the world-screen flicker hunt.
+            Diagnostics.DrawDiagnostics.Start(configDir, _pluginVersion,
+                $"DepthOcclusionEnabled={_config.DepthOcclusionEnabled} TvGlowEnabled={_config.TvGlowEnabled} " +
+                $"EnableUiCulling={_config.EnableUiCulling} DisableUIBlockDetection={_config.DisableUIBlockDetection} " +
+                $"UIBlendThreshold={_config.UIBlendThreshold} PreferredQuality={_config.PreferredQuality} EnableSabrProxy={_config.EnableSabrProxy}");
+
             // Initialize yt-dlp manager
             _ytDlpManager = new YtDlpManager(pluginDir, _config.PreferredQuality) { EnableSabrProxy = _config.EnableSabrProxy };
             _ytDlpManager.OnStatusUpdate += (s, msg) =>
@@ -1360,6 +1366,14 @@ namespace XivMediaPlayer
 
             switch (splitArgs[0].ToLower())
             {
+                case "mark":
+                    {
+                        string note = splitArgs.Length > 1 ? string.Join(' ', splitArgs, 1, splitArgs.Length - 1) : "";
+                        Diagnostics.DrawDiagnostics.Mark(note);
+                        PrintChat($"[Media Player] Diagnostic mark written: {(note.Length > 0 ? note : "(no text)")}");
+                    }
+                    break;
+
                 case "depth":
                     _depthPreviewWindow.IsOpen = !_depthPreviewWindow.IsOpen;
                     if (_depthPreviewWindow.IsOpen)
@@ -5091,6 +5105,7 @@ namespace XivMediaPlayer
 
         private unsafe void OnDraw()
         {
+            Diagnostics.DrawDiagnostics.BeginDraw();
             if (_worldRenderer != null) _worldRenderer.UseDepthOcclusion = _config.DepthOcclusionEnabled;
 
             // The object-table scan allocates a string per object; once a second is plenty
@@ -5146,6 +5161,7 @@ namespace XivMediaPlayer
                         ImGui.End();
                     }
                 }
+                Diagnostics.DrawDiagnostics.NotReady++;
                 return;
             }
 
@@ -5160,6 +5176,12 @@ namespace XivMediaPlayer
             var roomBannersToRender = GetRoomBannersForPrimaryLocation();
             bool shouldRenderWorldVideo = _worldRenderer != null && _clientState.IsLoggedIn
                 && (roomTvsToRender.Count > 0 || roomBannersToRender.Count > 0);
+            Diagnostics.DrawDiagnostics.NoteTvCounts(roomTvsToRender.Count, roomBannersToRender.Count);
+            if (shouldRenderWorldVideo) Diagnostics.DrawDiagnostics.World++; else Diagnostics.DrawDiagnostics.NoWorld++;
+            {
+                var diagVp = ImGui.GetMainViewport();
+                Diagnostics.DrawDiagnostics.NoteViewport((int)diagVp.Size.X, (int)diagVp.Size.Y);
+            }
 
             // World-space video rendering
             if (shouldRenderWorldVideo)
@@ -5167,6 +5189,8 @@ namespace XivMediaPlayer
                 EnsureFrameCaptures();
 
                 _videoWindow.GetCurrentVideoTexture(out IntPtr videoSrv, out int videoWidth, out int videoHeight, out int videoTrueWidth, out int videoTrueHeight);
+                if (videoSrv == IntPtr.Zero) Diagnostics.DrawDiagnostics.VideoSrvZero++;
+                Diagnostics.DrawDiagnostics.NoteVideoTexture(videoSrv, videoWidth, videoHeight, videoTrueWidth, videoTrueHeight, _videoWindow.LastTextureWasBlack);
                 if (videoSrv != IntPtr.Zero || roomBannersToRender.Count > 0)
                 {
                     // Get camera info for depth occlusion
@@ -5185,7 +5209,7 @@ namespace XivMediaPlayer
                         {
                             var sceneCamera = _camera->CameraBase.SceneCamera;
                             var rawView = sceneCamera.RenderCamera != null ? sceneCamera.RenderCamera->ViewMatrix : sceneCamera.ViewMatrix;
-                            if (sceneCamera.RenderCamera == null) return;
+                            if (sceneCamera.RenderCamera == null) { Diagnostics.DrawDiagnostics.CamNull++; return; }
                             var rawProj = sceneCamera.RenderCamera->ProjectionMatrix;
                             var view = System.Runtime.CompilerServices.Unsafe.As<
                               FFXIVClientStructs.FFXIV.Common.Math.Matrix4x4,
@@ -5214,8 +5238,9 @@ namespace XivMediaPlayer
                             
                             viewProjMatrix = view * proj;
                         }
-                        catch { }
+                        catch { Diagnostics.DrawDiagnostics.CamError++; }
                     }
+                    if (!cameraPos.HasValue) Diagnostics.DrawDiagnostics.CamMissing++;
 
                     System.Numerics.Vector2? hoverUV = null;
                     float progress = 0f;
@@ -5252,6 +5277,11 @@ namespace XivMediaPlayer
                     float showScreensaver = (_screensaverTimer.ElapsedMilliseconds > 5000
                         || (_isResolvingMedia && !isPlaying)
                         || IsMediaLoading) ? 1.0f : 0.0f;
+                    if (playbackState == 1.0f) Diagnostics.DrawDiagnostics.Playing++;
+                    else if (playbackState == 2.0f) Diagnostics.DrawDiagnostics.Paused++;
+                    if (showScreensaver > 0.5f) Diagnostics.DrawDiagnostics.Screensaver++;
+                    if (IsMediaLoading) Diagnostics.DrawDiagnostics.Loading++;
+                    if (_isResolvingMedia) Diagnostics.DrawDiagnostics.Resolving++;
                     float timeSeconds = (float)(((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + _serverTimeOffsetMs) / 1000.0) % 864000.0);
 
                     bool screenPlacementEditing = IsScreenPlacementEditingActive();
@@ -5293,6 +5323,7 @@ namespace XivMediaPlayer
                         bool isOccluding = _uiCapture.IsPixelOccluding(physX, physY, unk68Ptr, _depthCapture, useDifferenceFallback);
                         if (isOccluding)
                         {
+                            Diagnostics.DrawDiagnostics.HoverOccluded++;
                             uv = new System.Numerics.Vector2(-1, -1);
                         }
                     }
@@ -5360,6 +5391,7 @@ namespace XivMediaPlayer
 
                     if (isOnTv && !screenPlacementEditing && !imguiWantsMouse)
                     {
+                        Diagnostics.DrawDiagnostics.Hover++;
                         hoverUV = uv;
                         float scroll = ImGui.GetIO().MouseWheel;
                         if (Math.Abs(scroll) > 0.01f)
@@ -5410,6 +5442,7 @@ namespace XivMediaPlayer
                             {
                                 if (!CanControlCurrentTvPlayback())
                                 {
+                                    Diagnostics.DrawDiagnostics.EarlyReturnClick++;
                                     return;
                                 }
 
@@ -5464,6 +5497,7 @@ namespace XivMediaPlayer
                                         }
                                     }
                                 }
+                                Diagnostics.DrawDiagnostics.EarlyReturnClick++;
                                 return; // Handled
                             }
 
@@ -5722,6 +5756,7 @@ namespace XivMediaPlayer
 
                         if (multiQuad)
                         {
+                            Diagnostics.DrawDiagnostics.MultiQuad++;
                             _worldRenderer.BeginMultiTvCompositeFrame();
                         }
 
@@ -6940,6 +6975,7 @@ namespace XivMediaPlayer
         {
             if (_disposed) return;
             _disposed = true;
+            Diagnostics.DrawDiagnostics.Stop();
 
             try
             {

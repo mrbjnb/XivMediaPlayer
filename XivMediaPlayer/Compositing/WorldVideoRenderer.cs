@@ -117,7 +117,8 @@ namespace XivMediaPlayer.Compositing {
       bool preserveSortedDrawOrder = false) {
 
       var placement = screenTransform ?? _transform;
-      if (_disposed || !placement.Enabled || textureSrv == IntPtr.Zero) return;
+      Diagnostics.DrawDiagnostics.RenderCalls++;
+      if (_disposed || !placement.Enabled || textureSrv == IntPtr.Zero) { Diagnostics.DrawDiagnostics.RenderEarly++; return; }
       
       var drawList = Dalamud.Bindings.ImGui.ImGui.GetBackgroundDrawList(ImGui.GetMainViewport());
       int initialCmdSize = drawList.CmdBuffer.Size;
@@ -143,11 +144,13 @@ namespace XivMediaPlayer.Compositing {
         if (!bypassCulling) {
           // Prevent rendering when all corners are behind camera plane to avoid perspective wrap-around.
           if (zTL <= 0.1f && zTR <= 0.1f && zBR <= 0.1f && zBL <= 0.1f) {
+              Diagnostics.DrawDiagnostics.RenderCulled++;
               return;
           }
 
           // Prevent rendering when any corner is far behind the camera to avoid polygon stretching.
           if (zTL <= -2f || zTR <= -2f || zBR <= -2f || zBL <= -2f) {
+              Diagnostics.DrawDiagnostics.RenderCulled++;
               return;
           }
         }
@@ -427,6 +430,7 @@ namespace XivMediaPlayer.Compositing {
             DepthRendererError = string.IsNullOrEmpty(_depthRenderer.InitError)
               ? "DepthTestedRenderer initialization failed."
               : _depthRenderer.InitError;
+            Diagnostics.DrawDiagnostics.SsInitFail++;
             RenderScreenSpace(placement, textureSrv, videoAspectRatio, viewProjMatrix, viewportPos, viewportSize, uvBottom, uvRight);
             return;
           }
@@ -443,6 +447,7 @@ namespace XivMediaPlayer.Compositing {
       try {
         if (depthCapture.CapturedSRV == null) {
           DepthRendererError = "Depth SRV not available";
+          Diagnostics.DrawDiagnostics.SsNoDepthSrv++;
           RenderScreenSpace(placement, textureSrv, videoAspectRatio, viewProjMatrix, viewportPos, viewportSize, uvBottom, uvRight);
           return;
         }
@@ -498,9 +503,13 @@ namespace XivMediaPlayer.Compositing {
         if (success && _depthRenderer.OutputSRV != null) {
           var snapshotSrv = isolateCompositeOutput ? _depthRenderer.AcquireOutputSnapshot() : _depthRenderer.OutputSRV;
           if (snapshotSrv == null) {
+            Diagnostics.DrawDiagnostics.SsSnapNull++;
             RenderScreenSpace(placement, textureSrv, videoAspectRatio, viewProjMatrix, viewportPos, viewportSize, uvBottom, uvRight);
             return;
           }
+
+          // DIAGNOSTIC BUILD: sample the composite at the screen centre and the video centre.
+          _depthRenderer.DiagProbe((localTL + localTR + localBR + localBL) * 0.25f, videoSrvPtr, uvRight, uvBottom);
 
           var outputPtr = snapshotSrv.NativePointer;
           var outputId = Unsafe.As<IntPtr, ImTextureID>(ref outputPtr);
@@ -524,13 +533,20 @@ namespace XivMediaPlayer.Compositing {
               viewport.Pos + viewport.Size);
           }
           DepthRendererError = null;
+          Diagnostics.DrawDiagnostics.OcclOk++;
         } else {
           if (uiCapture == null || !uiCapture.IsInitialized) {
+            Diagnostics.DrawDiagnostics.SsRenderFalse++;
             RenderScreenSpace(placement, textureSrv, videoAspectRatio, viewProjMatrix, viewportPos, viewportSize, uvBottom, uvRight);
+          } else {
+            // Composite failed and nothing at all is drawn for this screen this frame.
+            Diagnostics.DrawDiagnostics.OcclNothing++;
           }
         }
       } catch (Exception ex) {
         // Fallback to screen space if custom shader fails
+        Diagnostics.DrawDiagnostics.SsException++;
+        Diagnostics.DrawDiagnostics.Event($"world composite exception: {ex.GetType().Name}: {ex.Message}");
         RenderScreenSpace(placement, textureSrv, videoAspectRatio, viewProjMatrix, viewportPos, viewportSize, uvBottom, uvRight);
       }
     }
@@ -580,6 +596,7 @@ namespace XivMediaPlayer.Compositing {
     /// Renders using ImGui screen-space projection (no occlusion).
     /// </summary>
     private void RenderScreenSpace(WorldScreenTransform placement, IntPtr textureSrv, float videoAspect, Matrix4x4? viewProjMatrix, Vector2? viewportPos, Vector2? viewportSize, float uvBottom = 1.0f, float uvRight = 1.0f, WorldTvRenderPass renderPass = WorldTvRenderPass.Full) {
+      Diagnostics.DrawDiagnostics.ScreenSpace++;
       bool renderGlow = renderPass != WorldTvRenderPass.CompositeOnly;
       bool renderComposite = renderPass != WorldTvRenderPass.GlowOnly;
       var (tl, tr, br, bl) = placement.Corners;

@@ -67,6 +67,10 @@ namespace XivMediaPlayer.Windows {
     /// so the world renderer can get fresh frames even when the ImGui window is closed.
     /// </summary>
         private byte[] _localFrameBuffer = Array.Empty<byte>();
+        private ulong _diagLastVlcCount;
+
+        /// <summary>DIAGNOSTIC BUILD: true when the last GetCurrentVideoTexture returned the black placeholder.</summary>
+        public bool LastTextureWasBlack { get; private set; }
 
         public void UpdateFrame() {
       if (_disposed || _mediaManager == null) return;
@@ -107,7 +111,16 @@ namespace XivMediaPlayer.Windows {
             deadStreamTimer.Reset();
           }
 
+          // DIAGNOSTIC BUILD: count VLC frames produced since the last draw.
+          if (frameCount >= _diagLastVlcCount) {
+            System.Threading.Interlocked.Add(ref global::XivMediaPlayer.Diagnostics.DrawDiagnostics.VlcFrames, (long)(frameCount - _diagLastVlcCount));
+          }
+          _diagLastVlcCount = frameCount;
+
           if (_lastLoadedFrameCount != frameCount) {
+             if (frameCount > _lastLoadedFrameCount + 1 && _lastLoadedFrameCount != 0) {
+                 global::XivMediaPlayer.Diagnostics.DrawDiagnostics.VlcFrameSkips += frameCount - _lastLoadedFrameCount - 1;
+             }
              if (_localFrameBuffer.Length != _mediaManager.LastFrame.Length) {
                  _localFrameBuffer = new byte[_mediaManager.LastFrame.Length];
              }
@@ -123,11 +136,15 @@ namespace XivMediaPlayer.Windows {
             lock (_textureLock) {
               if (_disposed) return;
               if (_videoTexture == null || _videoTexture.Width != frameWidth || _videoTexture.Height != frameHeight) {
+                global::XivMediaPlayer.Diagnostics.DrawDiagnostics.TexRecreate++;
+                global::XivMediaPlayer.Diagnostics.DrawDiagnostics.Event(
+                    $"video texture recreated {(_videoTexture == null ? "none" : $"{_videoTexture.Width}x{_videoTexture.Height}")} -> {frameWidth}x{frameHeight}");
                 _videoTexture?.Dispose();
                 _videoTexture = new Direct3D11VideoTexture(frameWidth, frameHeight);
               }
               _videoTexture.Update(_localFrameBuffer, frameWidth, frameHeight);
               _lastLoadedFrameCount = frameCount;
+              global::XivMediaPlayer.Diagnostics.DrawDiagnostics.Uploads++;
             }
         }
 
@@ -510,6 +527,7 @@ namespace XivMediaPlayer.Windows {
         trueWidth = 0;
         trueHeight = 0;
       lock (_textureLock) {
+        LastTextureWasBlack = false;
         if (_videoTexture != null && _videoTexture.ImGuiHandle != IntPtr.Zero) {
             srv = _videoTexture.ImGuiHandle;
             width = _videoTexture.Width;
@@ -517,6 +535,7 @@ namespace XivMediaPlayer.Windows {
             trueWidth = _videoTexture.TrueWidth;
             trueHeight = _videoTexture.TrueHeight;
         } else if (_blackFrame != null) {
+            LastTextureWasBlack = true;
             var handle = _blackFrame.Handle;
             srv = System.Runtime.CompilerServices.Unsafe.As<Dalamud.Bindings.ImGui.ImTextureID, IntPtr>(ref handle);
             width = _blackFrame.Width;

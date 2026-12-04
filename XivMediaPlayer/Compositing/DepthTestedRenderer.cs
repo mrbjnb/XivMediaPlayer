@@ -1448,6 +1448,26 @@ float4 PS(VS_OUT input) : SV_TARGET {
 
     public bool IsInitialized => _initialized;
     public string InitError => _initError;
+
+    /// <summary>
+    /// DIAGNOSTIC BUILD: queue a non-blocking read of the composite output at the screen centre
+    /// and of the video texture centre (results show up a few frames later in the draw-diag log).
+    /// </summary>
+    public void DiagProbe(Vector2 localCenter, IntPtr videoSrvPtr, float uvRight, float uvBottom) {
+      if (!_initialized || _disposed || _renderTarget == null) return;
+      Diagnostics.DrawDiagnostics.CompositeProbe.Probe(_device, _context, _renderTarget, (int)localCenter.X, (int)localCenter.Y);
+      if (videoSrvPtr == IntPtr.Zero) return;
+      try {
+        System.Runtime.InteropServices.Marshal.AddRef(videoSrvPtr);
+        using var srv = new ID3D11ShaderResourceView(videoSrvPtr);
+        using var res = srv.Resource;
+        using var tex = res.QueryInterface<ID3D11Texture2D>();
+        var d = tex.Description;
+        Diagnostics.DrawDiagnostics.VideoProbe.Probe(_device, _context, tex,
+          (int)(d.Width * uvRight * 0.5f), (int)(d.Height * uvBottom * 0.5f));
+      } catch {
+      }
+    }
     public ID3D11ShaderResourceView OutputSRV => _renderTargetSRV;
 
     /// <summary>Reset the per-frame output snapshot pool before rendering multiple TVs.</summary>
@@ -1605,6 +1625,8 @@ float4 PS(VS_OUT input) : SV_TARGET {
 
     private void EnsureRenderTarget(int width, int height) {
       if (_renderTarget != null && _rtWidth == width && _rtHeight == height) return;
+      Diagnostics.DrawDiagnostics.RtResize++;
+      Diagnostics.DrawDiagnostics.Event($"composite render target {_rtWidth}x{_rtHeight} -> {width}x{height}");
 
       _renderTargetView?.Dispose();
       _renderTargetSRV?.Dispose();
@@ -1649,7 +1671,10 @@ float4 PS(VS_OUT input) : SV_TARGET {
       float videoAspectRatio = 0, IntPtr gbuffer2SrvPtr = default, IntPtr gbuffer3SrvPtr = default, IntPtr transparentUiSrvPtr = default, IntPtr vignetteExtrapolatedSrvPtr = default, bool useDifferenceFallback = false, float opacity = 1.0f, bool isProjectorMode = false, Vector3? screensaverColor = null, int screensaverStyle = 0, float uiBlendThreshold = 0.0f, float uvBottom = 1.0f, float uvRight = 1.0f, bool enableTvGlow = true, float loadingPulse = 0f, bool isLoadingOverlay = false, IntPtr idleBrandingSrvPtr = default, float idleBrandingAspect = 1.0f, bool surfaceOnly = false, bool lightingOnly = false, bool staticLightSource = false,
       int visualEffectMode = 0, float effectIntensity = 0.65f, float effectSpeed = 1.0f, AudioVisualState? audioVisuals = null) {
 
-      if (!_initialized || _disposed || videoSrvPtr == IntPtr.Zero || depthSrv == null) return false;
+      if (!_initialized || _disposed || videoSrvPtr == IntPtr.Zero || depthSrv == null) {
+        Diagnostics.DrawDiagnostics.Event($"composite skipped: init={_initialized} disposed={_disposed} video={videoSrvPtr != IntPtr.Zero} depth={depthSrv != null}");
+        return false;
+      }
 
       EnsureRenderTarget(screenWidth, screenHeight);
 

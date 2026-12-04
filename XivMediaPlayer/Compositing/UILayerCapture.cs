@@ -155,6 +155,10 @@ namespace XivMediaPlayer.Compositing {
         // Also enumerate visible addons for debug
         LastAddonRects = GetVisibleAddonRects();
         _debugInfo = $"Captured {_width}x{_height}, {LastAddonRects.Count} addons";
+        Diagnostics.DrawDiagnostics.UiOk++;
+        Diagnostics.DrawDiagnostics.NoteUiRects(LastAddonRects.Count);
+      } else {
+        Diagnostics.DrawDiagnostics.UiFail++;
       }
     }
 
