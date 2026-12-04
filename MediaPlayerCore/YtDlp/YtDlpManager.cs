@@ -1092,9 +1092,10 @@ namespace MediaPlayerCore.YtDlp
                 }
                 else
                 {
+                    // H.264 first: lightest to decode while gaming (yt-dlp would otherwise rank AV1 first).
                     formatArg = _preferredMaxHeight > 0
-                      ? $"bv[height<={_preferredMaxHeight}]+ba/b"
-                      : "bv+ba/b";
+                      ? $"bv[height<={_preferredMaxHeight}][vcodec^=avc1]+ba/bv[height<={_preferredMaxHeight}]+ba/b"
+                      : "bv[vcodec^=avc1]+ba/bv+ba/b";
                 }
 
                 string[]? streamUrls = await ResolveDirectStreamUrlsAsync(url, formatArg, youTubeLive == true);
@@ -2141,19 +2142,21 @@ namespace MediaPlayerCore.YtDlp
 
         private string BuildYouTubeExtractorArgs(bool isLive, bool includeSabrFormats, string? forceClient = null)
         {
-            // Avoid the tv client: some YouTube sessions return DRM-only formats there (yt-dlp #12563).
-            // web/mweb need PO tokens from bgutil; web_embedded/android work without tokens.
-            string clients = forceClient ?? (isLive && !includeSabrFormats
-                ? (HasYouTubeAuth
+            // Normal videos: let yt-dlp pick its own default clients (tv_samsung, web_embedded, web /
+            // tv_samsung, visionos). YouTube now gives web/mweb only SABR streams, which yt-dlp cannot
+            // download, so forcing them left only the 360p combined format (itag 18).
+            // Live streams keep the old client lists (not re-tested).
+            string? clients = forceClient;
+            if (clients == null && isLive && !includeSabrFormats)
+            {
+                clients = HasYouTubeAuth
                     ? (_bgutilServerReady ? "android,web,mweb" : "android,web_embedded")
-                    : "android,web_embedded")
-                : (HasYouTubeAuth
-                    ? (_bgutilServerReady ? "web,mweb" : "web_embedded,android")
-                    : (_bgutilServerReady ? "mweb,web_embedded" : "web_embedded,android")));
+                    : "android,web_embedded";
+            }
 
             var parts = new List<string>
             {
-                $"player_client={clients}",
+                clients != null ? $"player_client={clients}" : "",
                 "player_js_version=actual",
                 // player_js_variant is left to yt-dlp's default ("tv"): forcing "main" breaks
                 // n-challenge solving on YouTube's current player (yt-dlp/yt-dlp#18123).
@@ -2175,11 +2178,12 @@ namespace MediaPlayerCore.YtDlp
 
         private string BuildSabrYouTubeExtractorArgs(bool isLive)
         {
-            string clients = _bgutilServerReady ? "web,mweb" : "web_embedded,android";
+            // Normal videos: yt-dlp's default clients (see BuildYouTubeExtractorArgs). Live unchanged.
+            string? clients = isLive ? (_bgutilServerReady ? "web,mweb" : "web_embedded,android") : null;
 
             var parts = new List<string>
             {
-                $"player_client={clients}",
+                clients != null ? $"player_client={clients}" : "",
                 "player_js_version=actual",
                 // player_js_variant is left to yt-dlp's default ("tv"): forcing "main" breaks
                 // n-challenge solving on YouTube's current player (yt-dlp/yt-dlp#18123).
@@ -2195,7 +2199,7 @@ namespace MediaPlayerCore.YtDlp
                 parts.Add("formats=sabr_live");
             }
 
-            return "youtube:" + string.Join(";", parts);
+            return "youtube:" + string.Join(";", parts.Where(p => !string.IsNullOrEmpty(p)));
         }
 
         private static bool IsClientDisconnect(Exception ex)
@@ -2311,11 +2315,12 @@ namespace MediaPlayerCore.YtDlp
             if (!_bgutilServerReady)
             {
                 // Without PO tokens, SABR/web formats fail — use DASH merge via tv client only.
-                return $"bv{heightFilter}+ba/b";
+                // H.264 first: lightest to decode while gaming (yt-dlp would otherwise rank AV1 first).
+                return $"bv{heightFilter}[vcodec^=avc1]+ba/bv{heightFilter}+ba/b";
             }
 
-            // Prefer standard DASH merge (works with PO tokens), then SABR merge, then single-file fallback.
-            return $"bv{heightFilter}+ba/ba[protocol=sabr]+bv[protocol=sabr]{heightFilter}/b";
+            // Prefer H.264 DASH merge, then any DASH merge (works with PO tokens), then SABR merge, then single-file fallback.
+            return $"bv{heightFilter}[vcodec^=avc1]+ba/bv{heightFilter}+ba/ba[protocol=sabr]+bv[protocol=sabr]{heightFilter}/b";
         }
 
         private string BuildSabrDownloadArgs(string url, bool isLive, string outputTemplate)
