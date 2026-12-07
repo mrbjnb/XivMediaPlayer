@@ -1065,17 +1065,14 @@ float4 PS(VS_OUT input) : SV_TARGET {
           float3 light = prominentColor * alpha;
           
           if (HasBackBuffer > 0.5) {
-              float3 sceneColor = BackBufferTexture.Sample(VideoSampler, screenUV).rgb;
+              // UI culling on. This used to be a colour-dodge of the back buffer, output opaque:
+              // scene / (1 - light) barely brightens dark walls (measured scenery 0.03-0.05 -> +0.03 at
+              // most) and the opaque output also covered the ImGui halo, so the glow looked "off".
+              // Now the same light as with UI culling off (video colour laid over the scene), with UI
+              // protected by the measured UI alpha weight (plain scenery alpha is ~0.03-0.04).
               float bbAlpha = BackBufferTexture.Sample(DepthSampler, screenUV).a;
-              
-              // Color Dodge Blend: Final = Scene / (1.0 - Light) to preserve dark shadows
-              // while illuminating brighter midtones.
-              float3 glowedScene = saturate(sceneColor / max(0.001, 1.0 - light));
-              
-              // Protect overlapping UI elements from overexposure by blending back original scene color.
-              float3 finalColor = lerp(glowedScene, sceneColor, bbAlpha);
-              
-              color = float4(finalColor, 1.0); // Output pre-blended opaque color
+              float uiProtect = smoothstep(0.05, 0.12, bbAlpha);
+              color = float4(prominentColor, alpha * (1.0 - uiProtect));
           } else {
               // Fallback to standard transparent fog overlay if backbuffer is missing
               color = float4(prominentColor, alpha);
@@ -1479,12 +1476,13 @@ float4 PS(VS_OUT input) : SV_TARGET {
     /// <summary>DIAGNOSTIC BUILD: ReShade + UI culling probe (see Diagnostics/UiCullProbe.cs).</summary>
     public void DiagUiCullProbe(
       ID3D11ShaderResourceView? backBufferSrv, ID3D11ShaderResourceView? preUiSrv, ID3D11ShaderResourceView? vignetteSrv,
+      ID3D11ShaderResourceView? compositeSrv, bool uiCulling, bool glow,
       System.Collections.Generic.List<(int X, int Y, int W, int H, string Name)>? rects, DepthBufferCapture depth,
       Vector2 lTL, Vector2 lTR, Vector2 lBR, Vector2 lBL, Vector3 c3TL, Vector3 c3TR, Vector3 c3BL,
       Vector3 camPos, Vector3 camFwd, Vector3 camRight, Vector3 camUp, float fovY, float aspect,
       float nearPlane, float farPlane, int screenW, int screenH, bool useDifferenceFallback) {
       if (!_initialized || _disposed) return;
-      Diagnostics.UiCullProbe.Probe(_device, _context, backBufferSrv, preUiSrv, vignetteSrv, rects, depth,
+      Diagnostics.UiCullProbe.Probe(_device, _context, backBufferSrv, preUiSrv, vignetteSrv, compositeSrv, uiCulling, glow, rects, depth,
         lTL, lTR, lBR, lBL, c3TL, c3TR, c3BL, camPos, camFwd, camRight, camUp, fovY, aspect,
         nearPlane, farPlane, screenW, screenH, useDifferenceFallback);
     }

@@ -512,9 +512,10 @@ namespace XivMediaPlayer.Compositing {
           _depthRenderer.DiagProbe((localTL + localTR + localBR + localBL) * 0.25f, videoSrvPtr, uvRight, uvBottom);
 
           // DIAGNOSTIC BUILD: ReShade + UI culling numbers (back buffer vs pre-UI vs alpha at the TV).
-          if (_enableUiCulling && !lightingOnly) {
+          if (!lightingOnly) {
             _depthRenderer.DiagUiCullProbe(
               uiCapture?.BackBufferSRV, _unk68Srv, _vignetteExtractor?.ExtrapolatedVignetteSRV,
+              _depthRenderer.OutputSRV, _enableUiCulling, _enableGlow,
               uiCapture?.LastAddonRects, depthCapture,
               localTL, localTR, localBR, localBL, tl, tr, bl,
               cameraPos, cameraForward, cameraRight, cameraUp, fovY, aspectRatio,

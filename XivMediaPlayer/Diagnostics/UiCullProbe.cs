@@ -20,8 +20,9 @@ namespace XivMediaPlayer.Diagnostics
     /// </summary>
     internal static class UiCullProbe
     {
-        private const int GridCols = 64;
-        private const int GridRows = 36;
+        private const int GridCols = 96;
+        private const int GridRows = 54;
+        private const float GlowMargin = 0.75f; // box grows by this share of the TV size on each side (glow area)
         private const int MaxShaderRects = 64; // shader only gets the first 64 addon rects
         private const float FullScreenShare = 0.9f;
 
@@ -38,6 +39,8 @@ namespace XivMediaPlayer.Diagnostics
         private static readonly Source Bb = new Source();
         private static readonly Source Pre = new Source();
         private static readonly Source Vig = new Source();
+        private static readonly Source Comp = new Source(); // finished TV composite (drawn by ImGui over the game)
+        private static bool _uiCulling, _glow;
 
         private static bool _pending;
         private static int _pendingFrames;
@@ -67,6 +70,7 @@ namespace XivMediaPlayer.Diagnostics
         public static void Probe(
             ID3D11Device device, ID3D11DeviceContext context,
             ID3D11ShaderResourceView? backBufferSrv, ID3D11ShaderResourceView? preUiSrv, ID3D11ShaderResourceView? vignetteSrv,
+            ID3D11ShaderResourceView? compositeSrv, bool uiCulling, bool glow,
             List<(int X, int Y, int W, int H, string Name)>? rects,
             XivMediaPlayer.Compositing.DepthBufferCapture depth,
             Vector2 lTL, Vector2 lTR, Vector2 lBR, Vector2 lBL,
@@ -92,6 +96,9 @@ namespace XivMediaPlayer.Diagnostics
                 float maxX = MathF.Max(MathF.Max(lTL.X, lTR.X), MathF.Max(lBR.X, lBL.X));
                 float minY = MathF.Min(MathF.Min(lTL.Y, lTR.Y), MathF.Min(lBR.Y, lBL.Y));
                 float maxY = MathF.Max(MathF.Max(lTL.Y, lTR.Y), MathF.Max(lBR.Y, lBL.Y));
+                // Grow the box so the room light (glow) around the TV is measured too.
+                float growX = (maxX - minX) * GlowMargin, growY = (maxY - minY) * GlowMargin;
+                minX -= growX; maxX += growX; minY -= growY; maxY += growY;
                 minX = MathF.Max(0, minX); minY = MathF.Max(0, minY);
                 maxX = MathF.Min(screenW, maxX); maxY = MathF.Min(screenH, maxY);
                 if (maxX - minX < 2 || maxY - minY < 2) { NoInputs++; return; }
@@ -102,9 +109,12 @@ namespace XivMediaPlayer.Diagnostics
                 bool ok = Queue(device, context, Bb, backBufferSrv, minX, minY, maxX, maxY);
                 Queue(device, context, Pre, preUiSrv, minX, minY, maxX, maxY);
                 Queue(device, context, Vig, vignetteSrv, minX, minY, maxX, maxY);
+                Queue(device, context, Comp, compositeSrv, minX, minY, maxX, maxY);
                 if (!ok) { NoInputs++; return; }
+                _uiCulling = uiCulling;
+                _glow = glow;
 
-                string formats = $"bb={Bb.Format} {Bb.TexW}x{Bb.TexH}, preUI={(Pre.Queued ? $"{Pre.Format} {Pre.TexW}x{Pre.TexH}" : "none")}, vignette={(Vig.Queued ? $"{Vig.Format} {Vig.TexW}x{Vig.TexH}" : "none")}, screen {screenW}x{screenH}, depth {depth.DepthWidth}x{depth.DepthHeight} render {depth.RenderWidth:F0}x{depth.RenderHeight:F0}";
+                string formats = $"bb={Bb.Format} {Bb.TexW}x{Bb.TexH}, preUI={(Pre.Queued ? $"{Pre.Format} {Pre.TexW}x{Pre.TexH}" : "none")}, vignette={(Vig.Queued ? $"{Vig.Format} {Vig.TexW}x{Vig.TexH}" : "none")}, composite={(Comp.Queued ? $"{Comp.Format} {Comp.TexW}x{Comp.TexH}" : "none")}, screen {screenW}x{screenH}, depth {depth.DepthWidth}x{depth.DepthHeight} render {depth.RenderWidth:F0}x{depth.RenderHeight:F0}";
                 if (formats != _lastFormats)
                 {
                     _lastFormats = formats;
@@ -205,10 +215,17 @@ namespace XivMediaPlayer.Diagnostics
                 if (mPre.Ok) context.Unmap(Pre.Staging!, 0);
                 Busy++; return false;
             }
+            if (!TryMap(context, Comp, out var mComp))
+            {
+                if (mBb.Ok) context.Unmap(Bb.Staging!, 0);
+                if (mPre.Ok) context.Unmap(Pre.Staging!, 0);
+                if (mVig.Ok) context.Unmap(Vig.Staging!, 0);
+                Busy++; return false;
+            }
 
             try
             {
-                if (mBb.Ok) Analyse(mBb, mPre, mVig);
+                if (mBb.Ok) Analyse(mBb, mPre, mVig, mComp);
             }
             catch (Exception ex)
             {
@@ -220,6 +237,7 @@ namespace XivMediaPlayer.Diagnostics
                 if (mBb.Ok) context.Unmap(Bb.Staging!, 0);
                 if (mPre.Ok) context.Unmap(Pre.Staging!, 0);
                 if (mVig.Ok) context.Unmap(Vig.Staging!, 0);
+                if (mComp.Ok) context.Unmap(Comp.Staging!, 0);
             }
             return true;
         }
@@ -325,8 +343,14 @@ namespace XivMediaPlayer.Diagnostics
             }
         }
 
-        private static unsafe void Analyse(Mapped mBb, Mapped mPre, Mapped mVig)
+        private static float Lum(Vector3 c) => 0.299f * c.X + 0.587f * c.Y + 0.114f * c.Z;
+
+        private static unsafe void Analyse(Mapped mBb, Mapped mPre, Mapped mVig, Mapped mComp)
         {
+            // Room light (glow) around the TV: final pixel = back buffer blended with the composite
+            // (ImGui alpha blend), gain = brightness added over the back buffer.
+            int gN = 0, gLit = 0, gOver02 = 0, gOver05 = 0, gNoComp = 0;
+            double gSum = 0, gBbLum = 0; float gMax = 0;
             bool hasPre = mPre.Ok;
             var scenery = new Stats();
             var window = new Stats();
@@ -372,7 +396,12 @@ namespace XivMediaPlayer.Diagnostics
                         float tv = Vector3.Dot(hit, tvDown) / Vector3.Dot(tvDown, tvDown);
                         isInside = t > 0f && tu >= 0f && tu <= 1f && tv >= 0f && tv <= 1f;
                     }
-                    if (!isInside) { if (map != null) map[r, c] = ch; continue; }
+                    if (!isInside)
+                    {
+                        char gch = GlowSample(mBb, mComp, px, py, ref gN, ref gLit, ref gOver02, ref gOver05, ref gNoComp, ref gSum, ref gBbLum, ref gMax);
+                        if (map != null) map[r, c] = gch;
+                        continue;
+                    }
                     inside++;
 
                     // Depth (CPU copy, 1/4 res). Same UV maths as the shader's depthUV.
@@ -388,6 +417,7 @@ namespace XivMediaPlayer.Diagnostics
                     if (gameDepth > exactDepth + 0.0001f)
                     {
                         hidden++;
+                        GlowSample(mBb, mComp, px, py, ref gN, ref gLit, ref gOver02, ref gOver05, ref gNoComp, ref gSum, ref gBbLum, ref gMax);
                         if (map != null) map[r, c] = '#';
                         continue;
                     }
@@ -502,8 +532,10 @@ namespace XivMediaPlayer.Diagnostics
                 DrawDiagnostics.Event($"uiTv windows over the TV ({overlapping} of {_rects.Count}, shader gets {rectCount}): {rectText}");
             }
 
+            string glowText = gN == 0 ? "glow[n=0]" : string.Create(CultureInfo.InvariantCulture,
+                $"glow[setting={(_glow ? "on" : "off")} n={gN} lit={gLit} gainAvg={gSum / gN:F3} gainMax={gMax:F3} >.02={gOver02} >.05={gOver05} wallLum={gBbLum / gN:F3} noComposite={gNoComp}]");
             _secondText = string.Create(CultureInfo.InvariantCulture,
-                $"box={_bbMinX:F0},{_bbMinY:F0} {bw:F0}x{bh:F0} pts={inside} hidden={hidden} noRect={outsideRects} sky/noDepth={depthMissing} preUI={(hasPre ? "yes" : "NO")} scenery[{scenery.Text()}] window[{window.Text()}]");
+                $"cull={(_uiCulling ? "on" : "off")} {glowText} box={_bbMinX:F0},{_bbMinY:F0} {bw:F0}x{bh:F0} pts={inside} hidden={hidden} noRect={outsideRects} sky/noDepth={depthMissing} preUI={(hasPre ? "yes" : "NO")} scenery[{scenery.Text()}] window[{window.Text()}]");
 
             if (snap)
             {
@@ -511,7 +543,7 @@ namespace XivMediaPlayer.Diagnostics
                 _snapRequest = null;
                 var sb = new StringBuilder();
                 sb.AppendLine($"{DateTime.Now:HH:mm:ss.fff} UISNAP {note}");
-                sb.AppendLine("  legend: ' ' outside TV, '#' something in front of TV, '.' TV shows, 'c' UI by colour difference, 'a' UI by alpha, 's' sky rule (with the new alpha weight); UPPER CASE = inside a real game window (not full-screen)");
+                sb.AppendLine("  legend: outside TV ' ' no room light, '1'-'9' room light added (1 = +0.01..0.05, 2 = +0.05..0.10, ... 9 = +0.40 or more); '#' something in front of TV, '.' TV shows, 'c' UI by colour difference, 'a' UI by alpha, 's' sky rule (with the new alpha weight); UPPER CASE = inside a real game window (not full-screen)");
                 sb.AppendLine($"  grid {cols}x{rows} over box {_bbMinX:F0},{_bbMinY:F0} {bw:F0}x{bh:F0} (screen {_screenW}x{_screenH}); {_lastFormats}");
                 sb.AppendLine("  windows over the TV: " + rectText);
                 for (int r = 0; r < rows; r++)
@@ -524,6 +556,27 @@ namespace XivMediaPlayer.Diagnostics
                 foreach (var e in examples!) sb.AppendLine(e);
                 DrawDiagnostics.RawBlock(sb.ToString().TrimEnd('\r', '\n'));
             }
+        }
+
+        private static char GlowSample(in Mapped mBb, in Mapped mComp, float px, float py,
+            ref int n, ref int lit, ref int over02, ref int over05, ref int noComp, ref double sum, ref double bbLum, ref float max)
+        {
+            if (!Read(Bb, mBb, px, py, out var bb)) return ' ';
+            if (!Read(Comp, mComp, px, py, out var comp)) { noComp++; return ' '; }
+            n++;
+            var bbRgb = new Vector3(bb.X, bb.Y, bb.Z);
+            float a = Sat(comp.W);
+            var final = bbRgb * (1f - a) + new Vector3(comp.X, comp.Y, comp.Z) * a;
+            float gain = Lum(final) - Lum(bbRgb);
+            bbLum += Lum(bbRgb);
+            sum += gain;
+            if (gain > max) max = gain;
+            if (a > 0.01f) lit++;
+            if (gain > 0.02f) over02++;
+            if (gain > 0.05f) over05++;
+            if (gain < 0.01f) return ' ';
+            int d = Math.Clamp((int)(gain / 0.05f) + 1, 1, 9);
+            return (char)('0' + d);
         }
 
         public static string TakeSecond()
@@ -539,6 +592,7 @@ namespace XivMediaPlayer.Diagnostics
             Bb.Staging?.Dispose(); Bb.Staging = null;
             Pre.Staging?.Dispose(); Pre.Staging = null;
             Vig.Staging?.Dispose(); Vig.Staging = null;
+            Comp.Staging?.Dispose(); Comp.Staging = null;
             _pending = false;
             _depth = null;
         }
