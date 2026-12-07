@@ -28,6 +28,31 @@ namespace MediaPlayerCore {
     public byte[] LastFrame { get => _lastFrame; set => _lastFrame = value; }
     public object FrameLock { get; } = new object();
     public ulong LastFrameCount { get; set; } = 0;
+
+    private volatile MediaObject? _currentVideoWriter;
+    /// <summary>
+    /// The only stream allowed to write pictures into LastFrame. Replaced/stopped streams are refused,
+    /// even while VLC is still shutting them down.
+    /// </summary>
+    public MediaObject? CurrentVideoWriter => _currentVideoWriter;
+
+    private void SetCurrentVideoWriter(MediaObject? stream, string why) {
+      var old = _currentVideoWriter;
+      if (ReferenceEquals(old, stream)) return;
+      _currentVideoWriter = stream;
+      MediaDiagnostics.Event($"current writer {(old == null ? "none" : "#" + old.DiagId)} -> {(stream == null ? "none" : "#" + stream.DiagId)} ({why})");
+    }
+
+    private void ClearLastFrame() {
+      lock (FrameLock) {
+        _lastFrame = Array.Empty<byte>();
+        LastFrameWidth = 0;
+        LastFrameHeight = 0;
+        LastFrameTrueWidth = 0;
+        LastFrameTrueHeight = 0;
+        LastFrameCount++;
+      }
+    }
     public int LastFrameWidth { get; set; } = 0;
     public int LastFrameHeight { get; set; } = 0;
     public int LastFrameTrueWidth { get; set; } = 0;
@@ -148,6 +173,10 @@ namespace MediaPlayerCore {
                     streams = _playbackStreams.Values.ToArray();
                     _playbackStreams.Clear();
                     streams = streams.Concat(_deadStreams).ToArray();
+                    SetCurrentVideoWriter(null, "FFmpeg stream");
+                }
+                foreach (var stream in streams) {
+                    try { stream?.Retire(); } catch { }
                 }
                 foreach (var stream in streams) {
                     try { stream?.Dispose(); } catch { }
@@ -207,7 +236,14 @@ namespace MediaPlayerCore {
           _playbackStreams.Clear();
           streams = streams.Concat(_deadStreams).ToArray();
           _deadStreams.Clear();
+          SetCurrentVideoWriter(null, "StopStream");
       }
+      MediaDiagnostics.Event($"StopStream: {streams.Length} stream(s) {string.Join(",", streams.Where(x => x != null).Select(x => "#" + x.DiagId))}");
+      foreach (var stream in streams) {
+        try { stream?.Retire(); } catch { }
+      }
+      // The retired streams' own Stopped events no longer clear the picture, so clear it here.
+      ClearLastFrame();
       // Stop immediately on calling thread to cut off audio/video right away
       foreach (var stream in streams) {
         try { stream?.Stop(); } catch { }
@@ -268,7 +304,14 @@ namespace MediaPlayerCore {
                   _playbackStreams[playerObject.Name] = stream;
                   isNew = true;
               }
+
+              // Retire replaced streams before they are stopped, so none of them can write another picture.
+              foreach (var oldStream in streamsToDispose) {
+                  try { oldStream.Retire(); } catch { }
+              }
+              SetCurrentVideoWriter(stream, isNew ? "new stream" : "reused stream");
           }
+          MediaDiagnostics.Event($"ConfigureStream: {(isNew ? "new" : "reuse")} #{stream.DiagId}, replacing {streamsToDispose.Count} stream(s) {string.Join(",", streamsToDispose.Select(x => "#" + x.DiagId))}");
 
           if (streamsToDispose.Count > 0) {
               // Immediately stop streams so they stop emitting audio/video before the new stream plays
@@ -426,6 +469,10 @@ namespace MediaPlayerCore {
             allStreamsToDispose = _playbackStreams.Values.Concat(_deadStreams).ToArray();
             _playbackStreams?.Clear();
             _deadStreams.Clear();
+            SetCurrentVideoWriter(null, "CleanSounds");
+        }
+        foreach (var sound in allStreamsToDispose) {
+          try { sound?.Retire(); } catch { }
         }
 
         Task.Run(() => {

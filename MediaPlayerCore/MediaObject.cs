@@ -79,6 +79,28 @@ namespace MediaPlayerCore {
 
     private bool _audioOnly;
     private long _pendingResumeSeekMs;
+
+    // Set once MediaManager stops/replaces this stream. A retired stream may never write pictures again,
+    // even while VLC is still shutting it down (paused/stalled VLC players re-send their last picture
+    // every 80 ms, which mixed a frozen picture into the next video = the world-screen flicker).
+    private volatile bool _retired;
+
+    // DIAGNOSTIC BUILD: source id for the draw-diag log, last VLC event seen.
+    private readonly int _diagId = MediaDiagnostics.NewSourceId();
+    private volatile string _diagVlc = "new";
+    public int DiagId => _diagId;
+    public string DiagStateText =>
+      _diagVlc + (_disposed ? ",disposed" : _isDisposing ? ",disposing" : "") + (_retired ? ",retired" : "")
+      + (ReferenceEquals(_parent.CurrentVideoWriter, this) ? ",current" : "");
+
+    private static string DiagPath(string? path) {
+      if (string.IsNullOrEmpty(path)) return "(none)";
+      string p = path;
+      int q = p.IndexOf('?');
+      if (q > 0) p = p.Substring(0, q);
+      if (p.Length > 60) p = "..." + p.Substring(p.Length - 57);
+      return p;
+    }
     private int _audioVisualSampleBytes;
 
     public bool IsPendingResumeSeek => _pendingResumeSeekMs > 0;
@@ -99,6 +121,15 @@ namespace MediaPlayerCore {
       _vlcMappedViewAccessor = _vlcMappedFile.CreateViewAccessor();
       _vlcBuffer = _vlcMappedViewAccessor.SafeMemoryMappedViewHandle.DangerousGetHandle();
       _parent.OnCleanupTime += _parent_OnCleanupTime;
+      MediaDiagnostics.Register(_diagId, this, $"{(audioOnly ? "audio only, " : "")}{DiagPath(soundPath)}");
+    }
+
+    /// <summary>Called by MediaManager when this stream is stopped or replaced. Blocks all further pictures.</summary>
+    internal void Retire() {
+      if (_retired) return;
+      _retired = true;
+      MediaDiagnostics.Retire(_diagId);
+      MediaDiagnostics.Event($"#{_diagId} retired (VLC last event: {_diagVlc})");
     }
 
     private void _parent_OnCleanupTime(object? sender, EventArgs e) {
@@ -392,6 +423,17 @@ namespace MediaPlayerCore {
     public bool IsDisposed => _disposed || _isDisposing;
 
     public void Stop() {
+      Retire();
+      var stopWatch = Stopwatch.StartNew();
+      MediaDiagnostics.Event($"#{_diagId} Stop() start (VLC last event: {_diagVlc})");
+      try {
+        StopCore();
+      } finally {
+        MediaDiagnostics.Event($"#{_diagId} Stop() done in {stopWatch.ElapsedMilliseconds} ms");
+      }
+    }
+
+    private void StopCore() {
       PlaybackStopped?.Invoke(this, "OK");
       if (_waveOut != null) {
         try { _waveOut.Stop(); } catch { }
@@ -461,6 +503,7 @@ namespace MediaPlayerCore {
     public void Play(string mediaPath, float volume, int startTimeMs, Dictionary<string, string>? httpHeaders, string? slaveAudioPath = null, bool isLiveStream = false) {
       Task.Run(async delegate {
         try {
+          MediaDiagnostics.Event($"#{_diagId} Play({DiagPath(mediaPath)}, start {startTimeMs} ms) state={PlaybackState} retired={_retired}");
           if (!string.IsNullOrEmpty(mediaPath) && PlaybackState == PlaybackState.Stopped) {
             try {
               _soundPath = mediaPath;
@@ -476,6 +519,10 @@ namespace MediaPlayerCore {
                 return;
               }
               _soundPath = mediaPath;
+              if (_retired || !ReferenceEquals(_parent.CurrentVideoWriter, this)) {
+                MediaDiagnostics.Event($"#{_diagId} Play() skipped: stream already retired/replaced");
+                return;
+              }
               lock (_parent.FrameLock) {
                 _parent.LastFrame = Array.Empty<byte>();
                 _parent.LastFrameWidth = 0;
@@ -556,6 +603,13 @@ namespace MediaPlayerCore {
                 }
 
                 _vlcPlayer = new MediaPlayer(media);
+                MediaDiagnostics.Event($"#{_diagId} VLC player created");
+                _vlcPlayer.Playing += (s, e) => { _diagVlc = "Playing"; MediaDiagnostics.Event($"#{_diagId} VLC Playing"); };
+                _vlcPlayer.Paused += (s, e) => { _diagVlc = "Paused"; MediaDiagnostics.Event($"#{_diagId} VLC Paused"); };
+                _vlcPlayer.Stopped += (s, e) => { _diagVlc = "Stopped"; MediaDiagnostics.Event($"#{_diagId} VLC Stopped"); };
+                _vlcPlayer.EndReached += (s, e) => { _diagVlc = "Ended"; MediaDiagnostics.Event($"#{_diagId} VLC EndReached"); };
+                _vlcPlayer.EncounteredError += (s, e) => { _diagVlc = "Error"; MediaDiagnostics.Event($"#{_diagId} VLC Error"); };
+                _vlcPlayer.Buffering += (s, e) => { _diagVlc = e.Cache < 100f ? "Buffering" : (_diagVlc == "Buffering" ? "Playing" : _diagVlc); };
                 
                 if (_spatialAllowed) {
                     _vlcPlayer.SetAudioFormat("s16l", 48000, 1);
@@ -576,6 +630,8 @@ namespace MediaPlayerCore {
                 }
 
                 _vlcPlayer.Stopped += delegate {
+                  // A replaced stream that stops late must not wipe the new video's picture.
+                  if (_retired || !ReferenceEquals(_parent.CurrentVideoWriter, this)) return;
                   lock (_parent.FrameLock) {
                     _parent.LastFrame = Array.Empty<byte>();
                     _parent.LastFrameWidth = 0;
@@ -650,6 +706,7 @@ namespace MediaPlayerCore {
     }
 
     public void ChangeVideoStream(string soundPath, float width, int startTimeMs = 0, Dictionary<string, string>? httpHeaders = null, string? slaveAudioPath = null, bool isLiveStream = false) {
+      MediaDiagnostics.Event($"#{_diagId} ChangeVideoStream({DiagPath(soundPath)}, start {startTimeMs} ms) player={(_vlcPlayer != null)} retired={_retired}");
       Task.Run(async delegate {
         try {
           if (_vlcPlayer != null) {
@@ -838,6 +895,13 @@ namespace MediaPlayerCore {
       private void Display(IntPtr opaque, IntPtr picture) {
         lock (_disposeLock) {
             if (_disposed) return;
+            if (_retired || _isDisposing || !ReferenceEquals(_parent.CurrentVideoWriter, this)) {
+                // Old/replaced stream: refuse the picture (see _retired).
+                MediaDiagnostics.Frame(_diagId, false,
+                  _isDisposing ? "disposing" : _retired ? "retired" : "not current",
+                  (int)_width, (int)_height);
+                return;
+            }
             try {
               lock (_parent.FrameLock) {
                 int totalBytes = (int)(_pitch * _lines);
@@ -862,6 +926,7 @@ namespace MediaPlayerCore {
                 _parent.LastFrameTrueHeight = (int)_height;
                 _parent.LastFrameCount++;
               }
+              MediaDiagnostics.Frame(_diagId, true, "", (int)_width, (int)_height);
 
               TryApplyPendingSabrResumeSeek();
             } catch (Exception ex) {
@@ -919,6 +984,9 @@ namespace MediaPlayerCore {
           playerToStop = _vlcPlayer;
           libVlcToDispose = libVLC;
       }
+      Retire();
+      var disposeWatch = Stopwatch.StartNew();
+      MediaDiagnostics.Event($"#{_diagId} Dispose() start (VLC last event: {_diagVlc}, player={(playerToStop != null)})");
 
       if (_waveOut != null) {
           try { _waveOut.Stop(); } catch { }
@@ -941,6 +1009,7 @@ namespace MediaPlayerCore {
           
           _vlcPlayer = null;
           libVLC = null;
+          MediaDiagnostics.Event($"#{_diagId} Dispose() done in {disposeWatch.ElapsedMilliseconds} ms");
 
           if (_vlcMappedViewAccessor != null) {
               _vlcMappedViewAccessor.Dispose();

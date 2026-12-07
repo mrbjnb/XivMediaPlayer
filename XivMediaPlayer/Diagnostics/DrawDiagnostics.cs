@@ -173,6 +173,16 @@ namespace XivMediaPlayer.Diagnostics
 
         private static void FlushSecond(double seconds)
         {
+            // Lifecycle lines from MediaPlayerCore (create / play / change / stop / dispose / writer changes).
+            try
+            {
+                foreach (var mediaEvent in global::MediaPlayerCore.MediaDiagnostics.TakeEvents())
+                {
+                    WriteLine(mediaEvent);
+                }
+            }
+            catch { }
+
             var sb = new StringBuilder(512);
             sb.Append(DateTime.Now.ToString("HH:mm:ss"));
             sb.Append(" f=").Append(OnDraw);
@@ -207,6 +217,9 @@ namespace XivMediaPlayer.Diagnostics
             sb.Append(" vp=").Append(Viewport);
             sb.Append(" | pxTv: ").Append(CompositeProbe.TakeSecond());
             sb.Append(" | pxVid: ").Append(VideoProbe.TakeSecond());
+            string sources;
+            try { sources = global::MediaPlayerCore.MediaDiagnostics.TakeSecond(); } catch (Exception ex) { sources = "err " + ex.Message; }
+            sb.Append(" | src: ").Append(sources);
             WriteLine(sb.ToString());
             Flush();
             Reset();
