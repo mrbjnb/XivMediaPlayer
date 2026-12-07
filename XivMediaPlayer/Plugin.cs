@@ -5740,6 +5740,7 @@ namespace XivMediaPlayer
                     }
 
                     _worldRenderer.EnableGlow = _config.DepthOcclusionEnabled && _config.TvGlowEnabled;
+                    _worldRenderer.GlowRange = Math.Clamp(_config.TvGlowRange, 0.1f, 1.5f);
                     _worldRenderer.EnableUiCulling = _config.EnableUiCulling;
                     _worldRenderer.SharedAudioVisuals = _mediaManager?.AudioVisuals;
                   

@@ -250,6 +250,17 @@ namespace XivMediaPlayer.Windows
                 ImGui.SetTooltip(Localize("Enables the realistic ambient light that shines on the walls around the TV."));
             }
 
+            int glowRangePercent = (int)MathF.Round(Math.Clamp(_plugin.Config.TvGlowRange, 0.1f, 1.5f) * 100f);
+            if (ImGui.SliderInt(Localize("TV Glow Range"), ref glowRangePercent, 10, 150, "%d%%"))
+            {
+                _plugin.Config.TvGlowRange = Math.Clamp(glowRangePercent / 100f, 0.1f, 1.5f);
+                _plugin.Config.Save();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("How far the TV glow reaches around the screen (walls and floor). 100% = original size."));
+            }
+
             bool uiCulling = _plugin.Config.EnableUiCulling;
             if (ImGui.Checkbox(Localize("Enable UI Culling"), ref uiCulling))
             {

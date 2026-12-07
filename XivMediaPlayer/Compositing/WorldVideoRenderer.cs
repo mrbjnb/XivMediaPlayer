@@ -49,6 +49,8 @@ namespace XivMediaPlayer.Compositing {
     public bool EnableGlow { get => _enableGlow; set => _enableGlow = value; }
 
     public bool EnableUiCulling { get => _enableUiCulling; set => _enableUiCulling = value; }
+    /// <summary>TV glow (room light) range factor, 1 = original.</summary>
+    public float GlowRange { get; set; } = 1f;
 
     /// <summary>Clears shared corner jitter state before rendering another TV in the same frame.</summary>
     public void ResetCornerStabilization() {
@@ -496,7 +498,8 @@ namespace XivMediaPlayer.Compositing {
           visualEffectMode: placement.VisualEffectMode,
           effectIntensity: placement.EffectIntensity,
           effectSpeed: placement.EffectSpeed,
-          audioVisuals: SharedAudioVisuals);
+          audioVisuals: SharedAudioVisuals,
+          glowRange: GlowRange);
 
         DepthDebugInfo = $"Cam: {cameraPos:F1}\nFwd: {cameraForward:F2}\nFov: {fovY:F3}\nAspect: {aspectRatio:F3}";
 

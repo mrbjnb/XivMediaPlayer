@@ -115,7 +115,7 @@ namespace XivMediaPlayer.Compositing {
       public float VisualEffectMode;
       public float EffectIntensity;
       public float EffectSpeed;
-      public float _pad0;
+      public float GlowRange; // was padding; TV glow (room light) range factor, 1 = original
       public Vector4 AudioLevels;
       public Vector4 AudioBandsLow;
       public Vector4 AudioBandsHigh;
@@ -197,7 +197,7 @@ cbuffer VisualFxConsts : register(b2) {
   float VisualEffectMode;
   float EffectIntensity;
   float EffectSpeed;
-  float _padFx0;
+  float GlowRange;
   float4 AudioLevels;
   float4 AudioBandsLow;
   float4 AudioBandsHigh;
@@ -1028,7 +1028,9 @@ float4 PS(VS_OUT input) : SV_TARGET {
       float dist3D = length(toPixel);
       
       // Subtract half the screen size so the glow starts fading from the edges, not the center.
-      float edgeInset = StaticLightSource > 0.5 ? tvSize3D * 0.2 : tvSize3D * 0.5;
+      // GlowRange (settings slider, 0.1-1.5) scales the whole lit area; 1 = original size.
+      float glowRange = GlowRange > 0.001 ? GlowRange : 1.0;
+      float edgeInset = (StaticLightSource > 0.5 ? tvSize3D * 0.2 : tvSize3D * 0.5) * glowRange;
       dist3D = max(0.0, dist3D - edgeInset);
       
       // Backlight directionality fade, shine behind the screen, not on objects in front.
@@ -1037,13 +1039,13 @@ float4 PS(VS_OUT input) : SV_TARGET {
       float directionFade = smoothstep(0.5, -0.2, dotNorm);
 
       if (StaticLightSource > 0.5) {
-          float maxGlowRadius3D = max(8.0, tvSize3D * 3.0);
+          float maxGlowRadius3D = max(8.0, tvSize3D * 3.0) * glowRange;
           float distanceFade = 1.0 - smoothstep(maxGlowRadius3D * 0.02, maxGlowRadius3D * 1.5, dist3D);
           depthMask *= distanceFade;
           float edgeSoftness = clamp(fwidth(depthMask) * 8.0, 0.12, 0.55);
           depthMask = smoothstep(0.0, edgeSoftness, depthMask);
       } else {
-          float maxGlowRadius3D = max(4.0, tvSize3D * 1.5);
+          float maxGlowRadius3D = max(4.0, tvSize3D * 1.5) * glowRange;
           float distanceFade = saturate(1.0 - (dist3D / maxGlowRadius3D)); 
           depthMask *= pow(distanceFade, 2.5);
           depthMask *= directionFade;
@@ -1688,7 +1690,8 @@ float4 PS(VS_OUT input) : SV_TARGET {
       List<(int X, int Y, int W, int H, string Name)> uiRects, IntPtr titleSrvPtr = default,
       bool isLooping = false, bool isShuffle = false, float time = 0, float showScreensaver = 0,
       float videoAspectRatio = 0, IntPtr gbuffer2SrvPtr = default, IntPtr gbuffer3SrvPtr = default, IntPtr transparentUiSrvPtr = default, IntPtr vignetteExtrapolatedSrvPtr = default, bool useDifferenceFallback = false, float opacity = 1.0f, bool isProjectorMode = false, Vector3? screensaverColor = null, int screensaverStyle = 0, float uiBlendThreshold = 0.0f, float uvBottom = 1.0f, float uvRight = 1.0f, bool enableTvGlow = true, float loadingPulse = 0f, bool isLoadingOverlay = false, IntPtr idleBrandingSrvPtr = default, float idleBrandingAspect = 1.0f, bool surfaceOnly = false, bool lightingOnly = false, bool staticLightSource = false,
-      int visualEffectMode = 0, float effectIntensity = 0.65f, float effectSpeed = 1.0f, AudioVisualState? audioVisuals = null) {
+      int visualEffectMode = 0, float effectIntensity = 0.65f, float effectSpeed = 1.0f, AudioVisualState? audioVisuals = null,
+      float glowRange = 1.0f) {
 
       if (!_initialized || _disposed || videoSrvPtr == IntPtr.Zero || depthSrv == null) {
         Diagnostics.DrawDiagnostics.Event($"composite skipped: init={_initialized} disposed={_disposed} video={videoSrvPtr != IntPtr.Zero} depth={depthSrv != null}");
@@ -1768,6 +1771,7 @@ float4 PS(VS_OUT input) : SV_TARGET {
           VisualEffectMode = visualEffectMode,
           EffectIntensity = effectIntensity,
           EffectSpeed = effectSpeed,
+          GlowRange = glowRange,
           AudioLevels = audioVisuals != null
             ? new Vector4(audioVisuals.Rms, audioVisuals.Bass, audioVisuals.Mid, audioVisuals.Treble)
             : Vector4.Zero,
