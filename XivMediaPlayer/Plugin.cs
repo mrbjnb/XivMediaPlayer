@@ -1374,6 +1374,15 @@ namespace XivMediaPlayer
                     }
                     break;
 
+                case "uisnap":
+                    {
+                        string note = splitArgs.Length > 1 ? string.Join(' ', splitArgs, 1, splitArgs.Length - 1) : "";
+                        Diagnostics.DrawDiagnostics.Mark("uisnap " + note);
+                        Diagnostics.UiCullProbe.RequestSnapshot(note);
+                        PrintChat($"[Media Player] UI culling snapshot requested (written within a few frames while a TV is visible): {(note.Length > 0 ? note : "(no text)")}");
+                    }
+                    break;
+
                 case "depth":
                     _depthPreviewWindow.IsOpen = !_depthPreviewWindow.IsOpen;
                     if (_depthPreviewWindow.IsOpen)

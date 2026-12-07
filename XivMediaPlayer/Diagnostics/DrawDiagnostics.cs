@@ -164,6 +164,14 @@ namespace XivMediaPlayer.Diagnostics
             WriteLine($"{DateTime.Now:HH:mm:ss.fff} EVENT {text}");
         }
 
+        /// <summary>Multi-line block (e.g. "/media uisnap"), written as is.</summary>
+        public static void RawBlock(string text)
+        {
+            if (_writer == null) return;
+            WriteLine(text);
+            Flush();
+        }
+
         public static void Mark(string text)
         {
             if (_writer == null) return;
@@ -220,6 +228,9 @@ namespace XivMediaPlayer.Diagnostics
             string sources;
             try { sources = global::MediaPlayerCore.MediaDiagnostics.TakeSecond(); } catch (Exception ex) { sources = "err " + ex.Message; }
             sb.Append(" | src: ").Append(sources);
+            string uiTv;
+            try { uiTv = UiCullProbe.TakeSecond(); } catch (Exception ex) { uiTv = "err " + ex.Message; }
+            sb.Append(" | uiTv: ").Append(uiTv);
             WriteLine(sb.ToString());
             Flush();
             Reset();
@@ -287,6 +298,7 @@ namespace XivMediaPlayer.Diagnostics
                 catch { }
                 CompositeProbe.Dispose();
                 VideoProbe.Dispose();
+                UiCullProbe.Dispose();
                 _writer = null;
                 _stopped = true;
             }

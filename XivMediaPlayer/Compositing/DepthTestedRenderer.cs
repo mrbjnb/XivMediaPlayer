@@ -1468,6 +1468,19 @@ float4 PS(VS_OUT input) : SV_TARGET {
       } catch {
       }
     }
+    /// <summary>DIAGNOSTIC BUILD: ReShade + UI culling probe (see Diagnostics/UiCullProbe.cs).</summary>
+    public void DiagUiCullProbe(
+      ID3D11ShaderResourceView? backBufferSrv, ID3D11ShaderResourceView? preUiSrv, ID3D11ShaderResourceView? vignetteSrv,
+      System.Collections.Generic.List<(int X, int Y, int W, int H, string Name)>? rects, DepthBufferCapture depth,
+      Vector2 lTL, Vector2 lTR, Vector2 lBR, Vector2 lBL, Vector3 c3TL, Vector3 c3TR, Vector3 c3BL,
+      Vector3 camPos, Vector3 camFwd, Vector3 camRight, Vector3 camUp, float fovY, float aspect,
+      float nearPlane, float farPlane, int screenW, int screenH, bool useDifferenceFallback) {
+      if (!_initialized || _disposed) return;
+      Diagnostics.UiCullProbe.Probe(_device, _context, backBufferSrv, preUiSrv, vignetteSrv, rects, depth,
+        lTL, lTR, lBR, lBL, c3TL, c3TR, c3BL, camPos, camFwd, camRight, camUp, fovY, aspect,
+        nearPlane, farPlane, screenW, screenH, useDifferenceFallback);
+    }
+
     public ID3D11ShaderResourceView OutputSRV => _renderTargetSRV;
 
     /// <summary>Reset the per-frame output snapshot pool before rendering multiple TVs.</summary>

@@ -511,6 +511,16 @@ namespace XivMediaPlayer.Compositing {
           // DIAGNOSTIC BUILD: sample the composite at the screen centre and the video centre.
           _depthRenderer.DiagProbe((localTL + localTR + localBR + localBL) * 0.25f, videoSrvPtr, uvRight, uvBottom);
 
+          // DIAGNOSTIC BUILD: ReShade + UI culling numbers (back buffer vs pre-UI vs alpha at the TV).
+          if (_enableUiCulling && !lightingOnly) {
+            _depthRenderer.DiagUiCullProbe(
+              uiCapture?.BackBufferSRV, _unk68Srv, _vignetteExtractor?.ExtrapolatedVignetteSRV,
+              uiCapture?.LastAddonRects, depthCapture,
+              localTL, localTR, localBR, localBL, tl, tr, bl,
+              cameraPos, cameraForward, cameraRight, cameraUp, fovY, aspectRatio,
+              nearPlane, farPlane, screenW, screenH, useDifferenceFallback);
+          }
+
           var outputPtr = snapshotSrv.NativePointer;
           var outputId = Unsafe.As<IntPtr, ImTextureID>(ref outputPtr);
 
