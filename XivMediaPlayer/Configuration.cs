@@ -83,7 +83,7 @@ namespace XivMediaPlayer
 
         private bool _onlySafeDomainsPublicScreens = true;
 
-        private bool _spatialAudioEnabled = true;
+        private bool _spatialAudioEnabled = false; // fork: off by default
 
         private bool _desktopAudioVisualsEnabled = true;
 
@@ -130,7 +130,7 @@ namespace XivMediaPlayer
 
         public bool DisableUIBlockDetection { get; set; } = false;
 
-        public bool AutoResumeMedia { get; set; } = true;
+        public bool AutoResumeMedia { get; set; } = false; // fork: off by default
 
         public bool VerboseChatLogging { get; set; } = false;
 
