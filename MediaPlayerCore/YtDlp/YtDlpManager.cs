@@ -76,7 +76,7 @@ namespace MediaPlayerCore.YtDlp
         private Thread? _cookieListenerThread;
         private bool _isListeningForCookies;
 
-        public bool EnableSabrProxy { get; set; } = true;
+        public bool EnableSabrProxy { get; set; } = false; // fork: off by default (the plugin sets it from its config anyway)
         private HttpListener? _sabrProxyListener;
         private Thread? _sabrProxyThread;
         private bool _isProxyListening;

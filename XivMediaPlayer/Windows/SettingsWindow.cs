@@ -360,7 +360,7 @@ namespace XivMediaPlayer.Windows
             }
 
             bool sabrProxy = _plugin.Config.EnableSabrProxy;
-            if (ImGui.Checkbox(Localize("YouTube SABR mode (recommended for videos)"), ref sabrProxy))
+            if (ImGui.Checkbox(Localize("YouTube SABR mode"), ref sabrProxy))
             {
                 _plugin.Config.EnableSabrProxy = sabrProxy;
                 if (_plugin.YtDlpManager != null)

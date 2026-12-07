@@ -146,7 +146,7 @@ namespace XivMediaPlayer
 
         public int PreferredQuality { get; set; } = 720;
 
-        public bool EnableSabrProxy { get; set; } = true;
+        public bool EnableSabrProxy { get; set; } = false; // fork: off by default (direct mode starts much faster)
 
 
 
@@ -361,14 +361,9 @@ namespace XivMediaPlayer
 
 
 
-            // v2: SABR for YouTube VOD + automatic live detection became the default path.
-
-            if (versioned.Version < 2)
-            {
-
-                EnableSabrProxy = true;
-
-            }
+            // v2 (author): SABR for YouTube VOD + automatic live detection became the default path and
+            // forced EnableSabrProxy = true. Fork: SABR is off by default, so a new install (which starts at
+            // version 0) is no longer switched on here; existing installs keep their own setting.
 
 
 

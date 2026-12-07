@@ -6425,7 +6425,7 @@ namespace XivMediaPlayer
                     || errorStr.Contains("Only images are available", StringComparison.OrdinalIgnoreCase)
                     || errorStr.Contains("SABR", StringComparison.OrdinalIgnoreCase)))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or re-enable \"YouTube SABR mode\" if you turned it off."));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or try \"YouTube SABR mode\" in settings."));
                 return true;
             }
 
@@ -6465,7 +6465,7 @@ namespace XivMediaPlayer
                     || errorStr.Contains("Only images are available", StringComparison.OrdinalIgnoreCase)
                     || errorStr.Contains("SABR", StringComparison.OrdinalIgnoreCase)))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or re-enable \"YouTube SABR mode\" if you turned it off."));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or try \"YouTube SABR mode\" in settings."));
                 return true;
             }
 
