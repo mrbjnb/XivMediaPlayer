@@ -183,6 +183,25 @@ namespace XivMediaPlayer
         public Networking.ServerClient ServerClient { get; private set; }
         public Networking.DiscordAuthClient DiscordAuthClient { get; private set; }
         public Configuration Config => _config;
+
+        private string _drawDebugLogDir = "";
+
+        /// <summary>Starts or stops the drawing debug log to match Config.DrawDebugLogEnabled.</summary>
+        public void ApplyDrawDebugLog()
+        {
+            if (_config.DrawDebugLogEnabled)
+            {
+                if (Diagnostics.DrawDiagnostics.IsActive || string.IsNullOrEmpty(_drawDebugLogDir)) return;
+                Diagnostics.DrawDiagnostics.Start(_drawDebugLogDir, _pluginVersion,
+                    $"DepthOcclusionEnabled={_config.DepthOcclusionEnabled} TvGlowEnabled={_config.TvGlowEnabled} TvGlowRange={_config.TvGlowRange} " +
+                    $"EnableUiCulling={_config.EnableUiCulling} DisableUIBlockDetection={_config.DisableUIBlockDetection} " +
+                    $"UIBlendThreshold={_config.UIBlendThreshold} PreferredQuality={_config.PreferredQuality} EnableSabrProxy={_config.EnableSabrProxy}");
+            }
+            else if (Diagnostics.DrawDiagnostics.IsActive)
+            {
+                Diagnostics.DrawDiagnostics.Stop();
+            }
+        }
         public YtDlpManager YtDlpManager => _ytDlpManager;
         internal int TranslationRevision => _translationRevision;
         public bool HasPendingDiagnosticReports => _diagnosticLogMonitor.HasPendingReports;
@@ -703,11 +722,9 @@ namespace XivMediaPlayer
             InitializeLocalization();
             RefreshDiagnosticReportEligibility();
 
-            // DIAGNOSTIC BUILD: per-second drawing numbers for the world-screen flicker hunt.
-            Diagnostics.DrawDiagnostics.Start(configDir, _pluginVersion,
-                $"DepthOcclusionEnabled={_config.DepthOcclusionEnabled} TvGlowEnabled={_config.TvGlowEnabled} " +
-                $"EnableUiCulling={_config.EnableUiCulling} DisableUIBlockDetection={_config.DisableUIBlockDetection} " +
-                $"UIBlendThreshold={_config.UIBlendThreshold} PreferredQuality={_config.PreferredQuality} EnableSabrProxy={_config.EnableSabrProxy}");
+            // Debug: per-second drawing log, only when ticked in Settings → Advanced (off by default).
+            _drawDebugLogDir = configDir;
+            ApplyDrawDebugLog();
 
             // Initialize yt-dlp manager
             _ytDlpManager = new YtDlpManager(pluginDir, _config.PreferredQuality) { EnableSabrProxy = _config.EnableSabrProxy };
@@ -1367,6 +1384,11 @@ namespace XivMediaPlayer
             switch (splitArgs[0].ToLower())
             {
                 case "mark":
+                    if (!Diagnostics.DrawDiagnostics.IsActive)
+                    {
+                        PrintChat("[Media Player] The drawing debug log is off. Turn it on in Settings → Advanced first.");
+                        break;
+                    }
                     {
                         string note = splitArgs.Length > 1 ? string.Join(' ', splitArgs, 1, splitArgs.Length - 1) : "";
                         Diagnostics.DrawDiagnostics.Mark(note);
@@ -1375,6 +1397,11 @@ namespace XivMediaPlayer
                     break;
 
                 case "uisnap":
+                    if (!Diagnostics.DrawDiagnostics.IsActive)
+                    {
+                        PrintChat("[Media Player] The drawing debug log is off. Turn it on in Settings → Advanced first.");
+                        break;
+                    }
                     {
                         string note = splitArgs.Length > 1 ? string.Join(' ', splitArgs, 1, splitArgs.Length - 1) : "";
                         Diagnostics.DrawDiagnostics.Mark("uisnap " + note);

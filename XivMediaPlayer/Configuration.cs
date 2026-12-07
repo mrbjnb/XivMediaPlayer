@@ -134,6 +134,9 @@ namespace XivMediaPlayer
 
         public bool VerboseChatLogging { get; set; } = false;
 
+        /// <summary>Debug: write the per-second drawing log (draw-diag-*.log in the plugin config folder). Off by default.</summary>
+        public bool DrawDebugLogEnabled { get; set; } = false;
+
         public bool EnableWanderersCampfireFix { get; set; } = false;
 
         public bool EnableUiCulling { get; set; } = true;

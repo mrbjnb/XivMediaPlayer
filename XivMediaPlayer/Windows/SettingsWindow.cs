@@ -500,6 +500,18 @@ namespace XivMediaPlayer.Windows
                 ImGui.SetTooltip(Localize("Shows playback progress in chat (now playing, loading, queue, etc.). Normally the TV screen shows this instead."));
             }
 
+            bool drawDebugLog = _plugin.Config.DrawDebugLogEnabled;
+            if (ImGui.Checkbox(Localize("Write drawing debug log"), ref drawDebugLog))
+            {
+                _plugin.Config.DrawDebugLogEnabled = drawDebugLog;
+                _plugin.Config.Save();
+                _plugin.ApplyDrawDebugLog();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("For troubleshooting only. Writes a draw-diag log file (one line per second, up to 50 MB per file) into the plugin's config folder and enables /media mark and /media uisnap. Leave it off normally."));
+            }
+
             bool devMode = _plugin.Config.DevMode;
             if (ImGui.Checkbox(Localize("Developer Mode"), ref devMode))
             {
