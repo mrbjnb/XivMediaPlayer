@@ -1350,8 +1350,15 @@ float4 PS(VS_OUT input) : SV_TARGET {
           if (gameDepth < 0.00001 && diffMax < 0.02) {
               trueAlpha = 0.0;
           }
-          
-          if (trueAlpha > 0.01) {
+
+          // The game leaves a small alpha (~0.03-0.04) on plain scenery. With the old 0.01 gate the UI
+          // reconstruction below ran almost everywhere and added (back buffer - pre-UI) onto the TV, so
+          // anything that changes the back buffer before UI (ReShade/REST: colour grading, MXAO halos)
+          // showed up on the screen. Only real UI alpha (measured >= 0.12) may use the reconstruction;
+          // it fades in between 0.05 and 0.12 and plain scenery shows the clean TV picture.
+          float uiWeight = smoothstep(0.05, 0.12, bbAlpha);
+
+          if (trueAlpha > 0.01 && uiWeight > 0.0) {
               // Get extrapolated subtractive vignette to match FFXIV's post-processing
               float3 vignetteExtrapolated = VignetteExtrapolatedTexture.Sample(VideoSampler, screenUV).rgb;
               float3 trueBackground = saturate(preUiColor.rgb - vignetteExtrapolated);
@@ -1389,7 +1396,8 @@ float4 PS(VS_OUT input) : SV_TARGET {
               // For opaque UI (trueAlpha=1), this exactly outputs bbColor (the originating UI pixel).
               // For translucent UI (e.g. drop shadows), it mathematically removes the FFXIV background
               // (preUiColor + vignette) and replaces it with the TV pixel, preserving the exact shadow.
-              color.rgb = saturate(bbColor.rgb + (color.rgb - trueBackground) * (1.0 - trueAlpha));
+              float3 rebuilt = saturate(bbColor.rgb + (color.rgb - trueBackground) * (1.0 - trueAlpha));
+              color.rgb = lerp(color.rgb, rebuilt, uiWeight);
           }
       } else {
           // Fallback to old alpha masking if Unk68 is somehow missing

@@ -288,7 +288,16 @@ namespace XivMediaPlayer.Diagnostics
         private sealed class Stats
         {
             public int N, A0, ALo, AMid, AHi, D02, D10, D2_10, Ad10, Ui, UiCol, UiAlpha, UiSky, Pict;
-            public double ASum, PreASum, DSum, D2Sum, AdSum, TSum;
+            public double ASum, PreASum, DSum, D2Sum, AdSum, TSum, LeakOld, LeakNew;
+            public int LeakOld02, LeakNew02;
+
+            /// <summary>Colour the UI step adds onto the TV picture: old rule (gate 0.01) vs new rule (weight).</summary>
+            public void AddLeak(float leakOld, float leakNew)
+            {
+                LeakOld += leakOld; LeakNew += leakNew;
+                if (leakOld > 0.02f) LeakOld02++;
+                if (leakNew > 0.02f) LeakNew02++;
+            }
 
             public void Add(float bbA, float preA, float d, float d2, float ad, float trueAlpha, char cause, float pict)
             {
@@ -312,7 +321,7 @@ namespace XivMediaPlayer.Diagnostics
                 if (N == 0) return "n=0";
                 double n = N;
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"n={N} a<=.01={A0} a<.1={ALo} a<.9={AMid} a>=.9={AHi} aAvg={ASum / n:F3} preA={PreASum / n:F3} col={DSum / n:F3}(>.02:{D02} >.1:{D10}) colVig>.1={D2_10} aDiff={AdSum / n:F3}(>.1:{Ad10}) UI={Ui}(col{UiCol}/alpha{UiAlpha}/sky{UiSky}) tAvg={TSum / n:F3} alphaOnly={Pict}");
+                    $"n={N} a<=.01={A0} a<.1={ALo} a<.9={AMid} a>=.9={AHi} aAvg={ASum / n:F3} preA={PreASum / n:F3} col={DSum / n:F3}(>.02:{D02} >.1:{D10}) colVig>.1={D2_10} aDiff={AdSum / n:F3}(>.1:{Ad10}) UI={Ui}(col{UiCol}/alpha{UiAlpha}/sky{UiSky}) tAvg={TSum / n:F3} alphaOnly={Pict} leakOld={LeakOld / n:F3}(>.02:{LeakOld02}) leakNew={LeakNew / n:F3}(>.02:{LeakNew02})");
             }
         }
 
@@ -412,6 +421,9 @@ namespace XivMediaPlayer.Diagnostics
                     // Shader rule.
                     float trueAlpha = 0f;
                     char cause = ' ';
+                    float leakOld = 0f, leakNew = 0f;
+                    float wt = Sat((bbA - 0.05f) / (0.12f - 0.05f));
+                    float uiWeight = wt * wt * (3f - 2f * wt); // HLSL smoothstep(0.05, 0.12, bbA)
                     if (insideUi)
                     {
                         if (gotPre)
@@ -431,6 +443,9 @@ namespace XivMediaPlayer.Diagnostics
                                     trueAlpha = Sat(MathF.Max(est, ad));
                                     cause = est >= ad ? 'c' : 'a';
                                 }
+                                // Part of (back buffer - background) that lands on the TV: (1 - t) of it.
+                                leakOld = d2 * (1f - trueAlpha);
+                                leakNew = leakOld * uiWeight;
                             }
                             else trueAlpha = 0f;
                         }
@@ -445,10 +460,12 @@ namespace XivMediaPlayer.Diagnostics
                     float pict = 1f - (1f - bbA) * (1f - bbA);
 
                     (inWindow ? window : scenery).Add(bbA, pre.W, d, d2, ad, trueAlpha, cause, pict);
+                    (inWindow ? window : scenery).AddLeak(leakOld, leakNew);
 
                     if (map != null)
                     {
-                        ch = trueAlpha > 0.1f ? cause : '.';
+                        // New rule: UI only where the weight lets it through.
+                        ch = trueAlpha * uiWeight > 0.1f ? cause : '.';
                         if (ch == ' ') ch = '?';
                         map[r, c] = inWindow ? char.ToUpperInvariant(ch) : ch;
                         bool want = (ch == 'c' && exCol < 4) || (ch == 'a' && exAlpha < 4) || (ch == '.' && exClean < 2);
@@ -456,7 +473,7 @@ namespace XivMediaPlayer.Diagnostics
                         {
                             if (ch == 'c') exCol++; else if (ch == 'a') exAlpha++; else exClean++;
                             examples!.Add(string.Create(CultureInfo.InvariantCulture,
-                                $"  '{ch}' at {px:F0},{py:F0}{(inWindow ? " (window)" : "")}: bb=({bb.X:F3},{bb.Y:F3},{bb.Z:F3},a{bb.W:F3}) preUI=({pre.X:F3},{pre.Y:F3},{pre.Z:F3},a{pre.W:F3}) vig=({vig.X:F3},{vig.Y:F3},{vig.Z:F3}) depth={gameDepth:F6} tv={exactDepth:F6} col={d:F3} colVig={d2:F3} aDiff={ad:F3} -> UI {trueAlpha:F2}"));
+                                $"  '{ch}' at {px:F0},{py:F0}{(inWindow ? " (window)" : "")}: bb=({bb.X:F3},{bb.Y:F3},{bb.Z:F3},a{bb.W:F3}) preUI=({pre.X:F3},{pre.Y:F3},{pre.Z:F3},a{pre.W:F3}) vig=({vig.X:F3},{vig.Y:F3},{vig.Z:F3}) depth={gameDepth:F6} tv={exactDepth:F6} col={d:F3} colVig={d2:F3} aDiff={ad:F3} -> UI {trueAlpha:F2} weight {uiWeight:F2} leakOld {leakOld:F3} leakNew {leakNew:F3}"));
                         }
                     }
                 }
@@ -494,7 +511,7 @@ namespace XivMediaPlayer.Diagnostics
                 _snapRequest = null;
                 var sb = new StringBuilder();
                 sb.AppendLine($"{DateTime.Now:HH:mm:ss.fff} UISNAP {note}");
-                sb.AppendLine("  legend: ' ' outside TV, '#' something in front of TV, '.' TV shows, 'c' UI by colour difference, 'a' UI by alpha, 's' sky rule; UPPER CASE = inside a real game window (not full-screen)");
+                sb.AppendLine("  legend: ' ' outside TV, '#' something in front of TV, '.' TV shows, 'c' UI by colour difference, 'a' UI by alpha, 's' sky rule (with the new alpha weight); UPPER CASE = inside a real game window (not full-screen)");
                 sb.AppendLine($"  grid {cols}x{rows} over box {_bbMinX:F0},{_bbMinY:F0} {bw:F0}x{bh:F0} (screen {_screenW}x{_screenH}); {_lastFormats}");
                 sb.AppendLine("  windows over the TV: " + rectText);
                 for (int r = 0; r < rows; r++)
