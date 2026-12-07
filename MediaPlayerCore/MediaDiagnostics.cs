@@ -27,9 +27,13 @@ namespace MediaPlayerCore {
       public bool Retired;
     }
 
+    /// <summary>Set by the plugin while its drawing debug log is on; when off nothing is collected.</summary>
+    public static volatile bool Enabled;
+
     public static int NewSourceId() => Interlocked.Increment(ref _nextId);
 
     public static void Register(int id, MediaObject owner, string what) {
+      if (!Enabled) return;
       lock (Lock) {
         Sources[id] = new SourceStats { Id = id, Owner = new WeakReference<MediaObject>(owner) };
       }
@@ -37,6 +41,7 @@ namespace MediaPlayerCore {
     }
 
     public static void Frame(int id, bool accepted, string blockReason, int w, int h) {
+      if (!Enabled) return;
       lock (Lock) {
         if (!Sources.TryGetValue(id, out var s)) return;
         if (accepted) s.Accepted++; else { s.Blocked++; s.BlockReason = blockReason; }
@@ -52,7 +57,7 @@ namespace MediaPlayerCore {
     }
 
     public static void Event(string text) {
-      if (Events.Count >= MaxQueuedEvents) return;
+      if (!Enabled || Events.Count >= MaxQueuedEvents) return;
       Events.Enqueue($"{DateTime.Now:HH:mm:ss.fff} MEDIA {text}");
     }
 

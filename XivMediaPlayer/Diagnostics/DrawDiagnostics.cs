@@ -63,8 +63,22 @@ namespace XivMediaPlayer.Diagnostics
         public static int Hover, HoverOccluded, Playing, Paused, Screensaver, Loading, Resolving;
         public static string Viewport = "-";
 
+        /// <summary>True while the debug log is being written (Settings → Advanced → drawing debug log).</summary>
+        public static bool IsActive
+        {
+            get { lock (WriterLock) { return _writer != null && !_stopped; } }
+        }
+
         public static void Start(string configDir, string pluginVersion, string configSummary)
         {
+            if (IsActive) return;
+            lock (WriterLock)
+            {
+                _stopped = false;
+                _bytesWritten = 0;
+                _lastFrameTicks = 0;
+            }
+            global::MediaPlayerCore.MediaDiagnostics.Enabled = true;
             try
             {
                 Directory.CreateDirectory(configDir);
@@ -81,13 +95,14 @@ namespace XivMediaPlayer.Diagnostics
             {
                 _writer = null;
                 _stopped = true;
+                global::MediaPlayerCore.MediaDiagnostics.Enabled = false;
             }
         }
 
         /// <summary>Call once at the very start of every OnDraw.</summary>
         public static void BeginDraw()
         {
-            if (_stopped) return;
+            if (_stopped || _writer == null) return;
             long now = Clock.ElapsedTicks;
             if (_lastFrameTicks != 0)
             {
@@ -301,6 +316,7 @@ namespace XivMediaPlayer.Diagnostics
                 UiCullProbe.Dispose();
                 _writer = null;
                 _stopped = true;
+                global::MediaPlayerCore.MediaDiagnostics.Enabled = false;
             }
         }
     }

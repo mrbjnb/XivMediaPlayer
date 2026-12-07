@@ -512,10 +512,13 @@ namespace XivMediaPlayer.Compositing {
           }
 
           // DIAGNOSTIC BUILD: sample the composite at the screen centre and the video centre.
-          _depthRenderer.DiagProbe((localTL + localTR + localBR + localBL) * 0.25f, videoSrvPtr, uvRight, uvBottom);
+          // Debug log probes: only while Settings → Advanced → drawing debug log is on.
+          if (Diagnostics.DrawDiagnostics.IsActive) {
+            _depthRenderer.DiagProbe((localTL + localTR + localBR + localBL) * 0.25f, videoSrvPtr, uvRight, uvBottom);
+          }
 
-          // DIAGNOSTIC BUILD: ReShade + UI culling numbers (back buffer vs pre-UI vs alpha at the TV).
-          if (!lightingOnly) {
+          // DIAGNOSTIC: ReShade + UI culling numbers (back buffer vs pre-UI vs alpha at the TV).
+          if (!lightingOnly && Diagnostics.DrawDiagnostics.IsActive) {
             _depthRenderer.DiagUiCullProbe(
               uiCapture?.BackBufferSRV, _unk68Srv, _vignetteExtractor?.ExtrapolatedVignetteSRV,
               _depthRenderer.OutputSRV, _enableUiCulling, _enableGlow,
