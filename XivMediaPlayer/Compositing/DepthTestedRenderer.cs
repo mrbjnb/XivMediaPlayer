@@ -1067,7 +1067,7 @@ float4 PS(VS_OUT input) : SV_TARGET {
           if (HasBackBuffer > 0.5) {
               // UI culling on. This used to be a colour-dodge of the back buffer, output opaque:
               // scene / (1 - light) barely brightens dark walls (measured scenery 0.03-0.05 -> +0.03 at
-              // most) and the opaque output also covered the ImGui halo, so the glow looked "off".
+              // most) and the opaque output also covered the ImGui halo, so the glow looked switched off.
               // Now the same light as with UI culling off (video colour laid over the scene), with UI
               // protected by the measured UI alpha weight (plain scenery alpha is ~0.03-0.04).
               float bbAlpha = BackBufferTexture.Sample(DepthSampler, screenUV).a;
