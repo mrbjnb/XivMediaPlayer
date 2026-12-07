@@ -159,7 +159,7 @@ namespace XivMediaPlayer.Diagnostics
                 s.StagingH = Math.Min(s.StagingH, s.TexH);
                 s.Staging = device.CreateTexture2D(new Texture2DDescription
                 {
-                    Width = (uint)s.StagingW, Height = (uint)s.StagingH, MipLevels = 1, ArraySize = 1,
+                    Width = s.StagingW, Height = s.StagingH, MipLevels = 1, ArraySize = 1,
                     Format = d.Format, SampleDescription = new SampleDescription(1, 0),
                     Usage = ResourceUsage.Staging, BindFlags = BindFlags.None, CPUAccessFlags = CpuAccessFlags.Read,
                 });
