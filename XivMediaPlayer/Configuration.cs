@@ -125,8 +125,8 @@ namespace XivMediaPlayer
 
         public bool TvGlowEnabled { get; set; } = true;
 
-        /// <summary>How far the TV glow (room light) reaches: 1.0 = original range, 0.1-1.5.</summary>
-        public float TvGlowRange { get; set; } = 1.0f;
+        /// <summary>How far the TV glow (room light) reaches: 1.0 = original range, 0.1-1.5. Fork default 77 %.</summary>
+        public float TvGlowRange { get; set; } = 0.77f;
 
         public bool DisableUIBlockDetection { get; set; } = false;
 
