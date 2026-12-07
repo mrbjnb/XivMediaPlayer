@@ -1,0 +1,56 @@
+name: Test build (dev plugin)
+
+# Builds test branches into a zip you can load as a Dalamud dev plugin.
+# No release, no repo.json change.
+on:
+  push:
+    branches: [ 'test/**' ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.x.x'
+
+      - name: Download Dalamud
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/stg/latest.zip -OutFile latest.zip
+          Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev\"
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore -c Release --nologo -p:Version=0.1.7.8
+
+      - name: Write version into manifest
+        run: |
+          $path = './XivMediaPlayer/bin/x64/Release/XivMediaPlayer.json'
+          $content = get-content -path $path
+          $content = $content -replace '0.0.0.0','0.1.7.8'
+          set-content -Path $path -Value $content
+
+      - name: Pack (same files as a release, without the big VLC/CEF folders)
+        run: |
+          pushd XivMediaPlayer/bin/x64/Release/
+          rm -rf cef libvlc
+          rm -f *.pak *.dat *.bin libcef.dll libGLESv2.dll libEGL.dll vk_swiftshader.dll vk_swiftshader_icd.json chrome_elf.dll d3dcompiler_47.dll dxcompiler.dll dxil.dll
+          find . -name "latest.zip" -type f -delete
+          mkdir -p ../../../../devplugin
+          cp -r * ../../../../devplugin/
+          popd
+        shell: bash
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: XivMediaPlayer-dev-0.1.7.8
+          path: devplugin/
+          retention-days: 30
