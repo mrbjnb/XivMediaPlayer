@@ -85,6 +85,30 @@ namespace MediaPlayerCore {
     // every 80 ms, which mixed a frozen picture into the next video = the world-screen flicker).
     private volatile bool _retired;
 
+    // >0 while VLC is stopping or switching media on this player. VLC holds its input lock for the whole
+    // stop, and Time/Length/Position/IsSeekable/SetPause wait on that lock, so calling them from the game
+    // thread then froze the game (25-54 s seen). While busy, getters return the last known value and
+    // pause/seek calls are skipped.
+    private int _vlcBusy;
+    private long _cachedTimeMs;
+    private long _cachedLengthMs;
+    private float _cachedPosition;
+    private bool _cachedSeekable;
+    private bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
+
+    private void RunVlcBlocking(string what, Action action) {
+      Interlocked.Increment(ref _vlcBusy);
+      var watch = Stopwatch.StartNew();
+      try {
+        action();
+      } finally {
+        Interlocked.Decrement(ref _vlcBusy);
+        if (watch.ElapsedMilliseconds >= 500) {
+          MediaDiagnostics.Event($"#{_diagId} VLC {what} took {watch.ElapsedMilliseconds} ms");
+        }
+      }
+    }
+
     // DIAGNOSTIC BUILD: source id for the draw-diag log, last VLC event seen.
     private readonly int _diagId = MediaDiagnostics.NewSourceId();
     private volatile string _diagVlc = "new";
@@ -128,6 +152,7 @@ namespace MediaPlayerCore {
     internal void Retire() {
       if (_retired) return;
       _retired = true;
+      try { _waveOut?.Stop(); } catch { }
       MediaDiagnostics.Retire(_diagId);
       MediaDiagnostics.Event($"#{_diagId} retired (VLC last event: {_diagVlc})");
     }
@@ -205,7 +230,8 @@ namespace MediaPlayerCore {
     public bool IsTimecodeSeekable {
       get {
         if (_vlcPlayer == null || _isLiveStream) return false;
-        try { return _vlcPlayer.IsSeekable; } catch { return false; }
+        if (IsVlcBusy) return _cachedSeekable;
+        try { return _cachedSeekable = _vlcPlayer.IsSeekable; } catch { return false; }
       }
     }
 
@@ -295,7 +321,8 @@ namespace MediaPlayerCore {
           // Some HTTP VOD demuxers report non-seekable even though VLC still
           // provides a valid playback clock.  Progress display and room sync
           // need that clock; seekability is enforced by the setter instead.
-          return _vlcPlayer.Time;
+          if (IsVlcBusy) return _cachedTimeMs;
+          return _cachedTimeMs = _vlcPlayer.Time;
         } catch {
           return 0;
         }
@@ -309,6 +336,10 @@ namespace MediaPlayerCore {
           value = _parent.SeekTimeClamper(value);
         }
 
+        if (_vlcPlayer != null && IsVlcBusy) {
+          MediaDiagnostics.Event($"#{_diagId} seek to {value} ms skipped: VLC busy stopping/switching");
+          return;
+        }
         if (_vlcPlayer != null) {
           try {
             if (_isLiveStream || (!_vlcPlayer.IsSeekable && _vlcPlayer.State == LibVLCSharp.Shared.VLCState.Playing))
@@ -342,8 +373,9 @@ namespace MediaPlayerCore {
         try {
           // Duration can be known for a non-seekable VOD, so do not hide it
           // from the progress UI merely because seeking is unavailable.
+          if (IsVlcBusy) return _cachedLengthMs;
           long length = _vlcPlayer.Length;
-          return length > 0 ? length : 0;
+          return _cachedLengthMs = (length > 0 ? length : 0);
         } catch {
           return 0;
         }
@@ -361,7 +393,8 @@ namespace MediaPlayerCore {
         }
 
         try {
-          return Math.Clamp(_vlcPlayer.Position, 0f, 1f);
+          if (IsVlcBusy) return _cachedPosition;
+          return _cachedPosition = Math.Clamp(_vlcPlayer.Position, 0f, 1f);
         } catch {
           return 0f;
         }
@@ -369,9 +402,11 @@ namespace MediaPlayerCore {
     }
 
     public void Pause() {
+      if (IsVlcBusy) { MediaDiagnostics.Event($"#{_diagId} Pause skipped: VLC busy"); return; }
       _vlcPlayer?.SetPause(true);
     }
     public void Resume() {
+      if (IsVlcBusy) { MediaDiagnostics.Event($"#{_diagId} Resume skipped: VLC busy"); return; }
       _vlcPlayer?.SetPause(false);
     }
 
@@ -379,7 +414,7 @@ namespace MediaPlayerCore {
     /// Ensures VLC is playing when media is loaded. Safe to call repeatedly.
     /// </summary>
     public bool EnsurePlaying() {
-      if (_disposed || _vlcPlayer == null) {
+      if (_disposed || _vlcPlayer == null || IsVlcBusy || _retired) {
         return false;
       }
 
@@ -440,7 +475,8 @@ namespace MediaPlayerCore {
       }
       if (_vlcPlayer != null) {
         try {
-          _vlcPlayer?.Stop();
+          var player = _vlcPlayer;
+          RunVlcBlocking("Stop", () => player?.Stop());
         } catch (Exception e) { OnErrorReceived?.Invoke(this, new MediaError() { Exception = e }); }
       }
       Invalidated = true;
@@ -771,7 +807,7 @@ namespace MediaPlayerCore {
             // Explicitly stop the previous media before assigning the new one to prevent VLC from deadlocking
             // Do NOT hold _disposeLock while stopping!
             if (playerToStop != null) {
-                try { playerToStop.Stop(); } catch { }
+                try { RunVlcBlocking("Stop (change stream)", () => playerToStop.Stop()); } catch { }
                 _bufferedWaveProvider?.ClearBuffer();
                 await Task.Delay(250); // Allow LibVLC background thread to complete teardown
             }
@@ -782,7 +818,8 @@ namespace MediaPlayerCore {
                     return;
                 }
                 if (_vlcPlayer != null) {
-                    _vlcPlayer.Media = media;
+                    var playerToChange = _vlcPlayer;
+                    RunVlcBlocking("set media", () => playerToChange.Media = media);
                     if (NeedsVideoCallbacks(soundPath, _audioOnly)) {
                         _vlcPlayer.SetVideoFormatCallbacks(VideoFormatSetup, null);
                         _vlcPlayer.SetVideoCallbacks(Lock, null, Display);
@@ -994,8 +1031,8 @@ namespace MediaPlayerCore {
 
       if (playerToStop != null) {
           PlaybackStopped?.Invoke(this, "OK");
-          try { playerToStop.Stop(); } catch { }
-          try { playerToStop.Dispose(); } catch { }
+          try { RunVlcBlocking("Stop (dispose)", () => playerToStop.Stop()); } catch { }
+          try { RunVlcBlocking("Dispose", () => playerToStop.Dispose()); } catch { }
       }
       if (libVlcToDispose != null) {
           try { libVlcToDispose.Dispose(); } catch { }

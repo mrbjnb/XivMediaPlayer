@@ -244,11 +244,9 @@ namespace MediaPlayerCore {
       }
       // The retired streams' own Stopped events no longer clear the picture, so clear it here.
       ClearLastFrame();
-      // Stop immediately on calling thread to cut off audio/video right away
-      foreach (var stream in streams) {
-        try { stream?.Stop(); } catch { }
-      }
-      // VLC's Stop() and Dispose() are synchronous and block. Run disposal on background thread.
+      // VLC's Stop() and Dispose() are synchronous and can block for many seconds (a stuck input).
+      // StopStream is called from the game thread (Stop/Next/Prev/Play buttons), so never stop VLC here:
+      // retiring above already blocks pictures and spatial audio; VLC stop + dispose run in the background.
       Task.Run(() => {
         StopFFmpegStream();
         foreach (var stream in streams) {
@@ -314,10 +312,9 @@ namespace MediaPlayerCore {
           MediaDiagnostics.Event($"ConfigureStream: {(isNew ? "new" : "reuse")} #{stream.DiagId}, replacing {streamsToDispose.Count} stream(s) {string.Join(",", streamsToDispose.Select(x => "#" + x.DiagId))}");
 
           if (streamsToDispose.Count > 0) {
-              // Immediately stop streams so they stop emitting audio/video before the new stream plays
-              foreach (var oldStream in streamsToDispose) {
-                  try { oldStream.Stop(); } catch { }
-              }
+              // Old streams are already retired (no pictures, spatial audio stopped). Do not wait for VLC's
+              // Stop() here: it can block for many seconds and would delay the new video; Dispose() below
+              // stops VLC in the background.
               lock (_playbackStreams) {
                   _deadStreams.AddRange(streamsToDispose);
               }
