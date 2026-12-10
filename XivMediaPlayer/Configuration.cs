@@ -151,7 +151,29 @@ namespace XivMediaPlayer
         /// <summary>Translation line size as a share of the lyric size.</summary>
         public float LyricsTranslationScale { get; set; } = 0.75f;
 
+        /// <summary>Old on/off switch, kept so older settings still load. Replaced by <see cref="LyricsDisplayMode"/>.</summary>
         public bool LyricsShowTranslation { get; set; } = true;
+
+        /// <summary>
+        /// 0 = original + translation, 1 = original only, 2 = translation only.
+        /// -1 = not set yet (settings from before this option): taken from <see cref="LyricsShowTranslation"/>.
+        /// </summary>
+        public int LyricsDisplayMode { get; set; } = -1;
+
+        /// <summary>The display mode to use (handles old settings).</summary>
+        public int GetLyricsDisplayMode() => LyricsDisplayMode is >= 0 and <= 2 ? LyricsDisplayMode : (LyricsShowTranslation ? 0 : 1);
+
+        /// <summary>0 = Google Translate (default, no key), 1 = DeepL, 2 = Microsoft Translator.</summary>
+        public int LyricsTranslationService { get; set; } = 0;
+
+        /// <summary>User's own DeepL API key (stored in this settings file on the PC).</summary>
+        public string LyricsDeepLApiKey { get; set; } = string.Empty;
+
+        /// <summary>User's own Microsoft Translator key (stored in this settings file on the PC).</summary>
+        public string LyricsMicrosoftApiKey { get; set; } = string.Empty;
+
+        /// <summary>Region of the Microsoft Translator resource (e.g. "southeastasia"); empty for a global resource.</summary>
+        public string LyricsMicrosoftRegion { get; set; } = string.Empty;
 
         /// <summary>Google Translate language code for the translation line (Latin-script languages only: the box font only has Latin/Vietnamese letters).</summary>
         public string LyricsTranslateTo { get; set; } = "en";

@@ -61,6 +61,8 @@ namespace XivMediaPlayer
         internal WatchPartyWindow WatchPartyWindow => _watchPartyWindow;
         private readonly LyricsWindow _lyricsWindow;
         internal LyricsWindow LyricsWindow => _lyricsWindow;
+        private readonly FullLyricsWindow _fullLyricsWindow;
+        internal FullLyricsWindow FullLyricsWindow => _fullLyricsWindow;
         internal string CurrentMediaTitle => _currentMediaTitle;
         internal bool IsCurrentStreamLive => _lastStreamIsLive;
         public ITextureProvider TextureProvider => _textureProvider;
@@ -834,6 +836,7 @@ namespace XivMediaPlayer
 
             _watchPartyWindow = new WatchPartyWindow(this);
             _lyricsWindow = new LyricsWindow(this, _pluginInterface, _pluginLog);
+            _fullLyricsWindow = new FullLyricsWindow(this, _lyricsWindow, _pluginInterface);
 
             // Initialize command manager for dependency updates
             var updateCommandManager = new CommandManager(commandManager, _pluginLog, depUpdateManager);
@@ -844,6 +847,7 @@ namespace XivMediaPlayer
             _windowSystem.AddWindow(_depthPreviewWindow);
             _windowSystem.AddWindow(_watchPartyWindow);
             _windowSystem.AddWindow(_lyricsWindow);
+            _windowSystem.AddWindow(_fullLyricsWindow);
 
             // Register draw + config UI
             _pluginInterface.UiBuilder.Draw += OnDraw;
@@ -7094,6 +7098,7 @@ namespace XivMediaPlayer
             _depthCapture?.Dispose();
             _depthPreviewWindow?.Dispose();
             _lyricsWindow?.Dispose();
+            _fullLyricsWindow?.Dispose();
             ServerClient?.Dispose();
             _mediaManager?.Dispose();
             _ytDlpManager?.Dispose();

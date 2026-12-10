@@ -73,6 +73,7 @@ namespace XivMediaPlayer.Lyrics
                     Duration = GetDouble(e, "duration"),
                     Instrumental = e.TryGetProperty("instrumental", out var ins) && ins.ValueKind == JsonValueKind.True,
                     SyncedLyrics = GetString(e, "syncedLyrics"),
+                    PlainLyrics = GetString(e, "plainLyrics"),
                 });
             }
             return list;

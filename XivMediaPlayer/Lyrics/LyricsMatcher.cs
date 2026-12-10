@@ -18,6 +18,8 @@ namespace XivMediaPlayer.Lyrics
         public double Duration { get; set; }
         public bool Instrumental { get; set; }
         public string? SyncedLyrics { get; set; }
+        /// <summary>Untimed lyrics (LRCLib "plainLyrics"); used only when no timed lyrics fit.</summary>
+        public string? PlainLyrics { get; set; }
     }
 
     internal sealed class LyricsMatch
@@ -122,11 +124,13 @@ namespace XivMediaPlayer.Lyrics
         }
 
         /// <summary>
-        /// Picks the best synced record, or null when nothing fits well enough.
+        /// Picks the best synced record (or, with <paramref name="plainOnly"/>, the best record that has
+        /// only untimed lyrics), or null when nothing fits well enough.
         /// Rules: most of the song name must be in the video title, and the artist must be in the
         /// title or channel name unless the song name is long (3+ words). Length decides between versions.
         /// </summary>
-        public static LyricsMatch? PickBest(IEnumerable<LrcLibRecord> records, string? videoTitle, string? uploader, double? videoDurationSeconds)
+        public static LyricsMatch? PickBest(IEnumerable<LrcLibRecord> records, string? videoTitle, string? uploader, double? videoDurationSeconds,
+            bool plainOnly = false)
         {
             var titleWords = Tokens(videoTitle);
             var titleAndUploaderWords = Tokens((videoTitle ?? string.Empty) + " " + (uploader ?? string.Empty));
@@ -134,7 +138,9 @@ namespace XivMediaPlayer.Lyrics
             LyricsMatch? best = null;
             foreach (var r in records)
             {
-                if (r.Instrumental || string.IsNullOrWhiteSpace(r.SyncedLyrics)) continue;
+                if (r.Instrumental) continue;
+                bool hasSynced = !string.IsNullOrWhiteSpace(r.SyncedLyrics);
+                if (plainOnly ? hasSynced || string.IsNullOrWhiteSpace(r.PlainLyrics) : !hasSynced) continue;
 
                 int trackWordCount = Tokens(r.TrackName).Count;
                 double trackCover = TokenCoverage(r.TrackName, titleWords);

@@ -11,11 +11,30 @@ using System.Threading.Tasks;
 
 namespace XivMediaPlayer.Lyrics
 {
+    /// <summary>Translation services the user can pick in Settings → Lyrics (stored as an int in the config).</summary>
+    internal enum TranslationService
+    {
+        Google = 0,
+        DeepL = 1,
+        Microsoft = 2,
+    }
+
+    /// <summary>The service and the user's own key/region (empty for Google).</summary>
+    internal sealed record TranslationSettings(TranslationService Service, string ApiKey, string Region)
+    {
+        public static readonly TranslationSettings Google = new(TranslationService.Google, string.Empty, string.Empty);
+
+        /// <summary>Changes whenever something that affects the result changes (used to re-translate).</summary>
+        public string Fingerprint => $"{(int)Service}|{ApiKey.Trim()}|{Region.Trim()}";
+    }
+
     /// <summary>
-    /// Line-by-line lyric translation through Google Translate's free web endpoint
-    /// (the same one Better Lyrics uses: translate_a/single?client=gtx).
-    /// Lines are joined with a separator so one request carries many lines, like Better Lyrics does.
-    /// This endpoint is unofficial: it can be slowed down or changed by Google at any time.
+    /// Line-by-line lyric translation.
+    /// - Google (default): Google Translate's free web endpoint (the same one Better Lyrics uses:
+    ///   translate_a/single?client=gtx). Lines are joined with a separator so one request carries many
+    ///   lines, like Better Lyrics does. Unofficial: it can be slowed down or changed by Google at any time.
+    /// - DeepL: official API with the user's own key (POST /v2/translate; Free keys end in ":fx").
+    /// - Microsoft Translator: official v3.0 API with the user's own key (+ region for regional keys).
     /// </summary>
     internal static class LyricsTranslator
     {
@@ -30,16 +49,49 @@ namespace XivMediaPlayer.Lyrics
         /// Translates every line. Result has the same length as <paramref name="lines"/>;
         /// an entry is null when the line is empty, already in the target language, or failed.
         /// </summary>
-        public static async Task<string?[]> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage, CancellationToken ct)
+        public static Task<string?[]> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage, CancellationToken ct)
+            => TranslateAsync(lines, targetLanguage, TranslationSettings.Google, ct);
+
+        /// <inheritdoc cref="TranslateAsync(IReadOnlyList{string}, string, CancellationToken)"/>
+        public static async Task<string?[]> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage,
+            TranslationSettings settings, CancellationToken ct)
         {
-            var result = new string?[lines.Count];
+            string cachePrefix = CachePrefix(settings, targetLanguage);
             var unique = lines
                 .Select(l => l.Trim())
                 .Where(l => l.Length > 0)
                 .Distinct(StringComparer.Ordinal)
-                .Where(l => !Cache.ContainsKey(CacheKey(targetLanguage, l)))
+                .Where(l => !Cache.ContainsKey(cachePrefix + l))
                 .ToList();
 
+            if (unique.Count > 0)
+            {
+                switch (settings.Service)
+                {
+                    case TranslationService.DeepL:
+                        await TranslateDeepLAsync(unique, targetLanguage, settings, cachePrefix, ct).ConfigureAwait(false);
+                        break;
+                    case TranslationService.Microsoft:
+                        await TranslateMicrosoftAsync(unique, targetLanguage, settings, cachePrefix, ct).ConfigureAwait(false);
+                        break;
+                    default:
+                        await TranslateGoogleAsync(unique, targetLanguage, cachePrefix, ct).ConfigureAwait(false);
+                        break;
+                }
+            }
+
+            var result = new string?[lines.Count];
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string key = lines[i].Trim();
+                if (key.Length == 0) continue;
+                result[i] = Cache.TryGetValue(cachePrefix + key, out var t) ? t : null;
+            }
+            return result;
+        }
+
+        private static async Task TranslateGoogleAsync(List<string> unique, string targetLanguage, string cachePrefix, CancellationToken ct)
+        {
             foreach (List<string> chunk in Chunk(unique))
             {
                 ct.ThrowIfCancellationRequested();
@@ -55,24 +107,159 @@ namespace XivMediaPlayer.Lyrics
                 List<string>? split = alreadyTarget ? null : SplitBatch(text, chunk.Count);
 
                 for (int i = 0; i < chunk.Count; i++)
+                    Store(cachePrefix, chunk[i], split?[i]);
+            }
+        }
+
+        // ---- DeepL (https://developers.deepl.com/docs/api-reference/translate) ----
+
+        private static async Task TranslateDeepLAsync(List<string> unique, string targetLanguage, TranslationSettings settings,
+            string cachePrefix, CancellationToken ct)
+        {
+            string key = settings.ApiKey.Trim();
+            if (key.Length == 0) throw new InvalidOperationException("No DeepL API key (Settings → Lyrics).");
+
+            // Free keys end with ":fx" and use the api-free host.
+            string baseUrl = key.EndsWith(":fx", StringComparison.OrdinalIgnoreCase) ? "https://api-free.deepl.com" : "https://api.deepl.com";
+            string target = DeepLTargetCode(targetLanguage);
+
+            foreach (List<string> chunk in ChunkByCount(unique, 50, 60_000))
+            {
+                ct.ThrowIfCancellationRequested();
+                string body = JsonSerializer.Serialize(new { text = chunk, target_lang = target });
+                using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/v2/translate")
                 {
-                    string? translated = split?[i].Trim();
-                    if (string.IsNullOrEmpty(translated)
-                        || string.Equals(translated, chunk[i], StringComparison.OrdinalIgnoreCase))
-                    {
-                        translated = null;
-                    }
-                    Cache[CacheKey(targetLanguage, chunk[i])] = translated;
+                    Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                };
+                request.Headers.TryAddWithoutValidation("Authorization", "DeepL-Auth-Key " + key);
+
+                string json = await SendAsync(request, "DeepL", ct).ConfigureAwait(false);
+                List<(string Text, string Detected)> parsed = ParseDeepLResponse(json);
+                for (int i = 0; i < chunk.Count; i++)
+                {
+                    string? translated = i < parsed.Count && !SameLanguage(parsed[i].Detected, targetLanguage) ? parsed[i].Text : null;
+                    Store(cachePrefix, chunk[i], translated);
                 }
             }
+        }
 
-            for (int i = 0; i < lines.Count; i++)
+        /// <summary>Reads {"translations":[{"detected_source_language":"VI","text":"..."}, ...]}.</summary>
+        public static List<(string Text, string Detected)> ParseDeepLResponse(string json)
+        {
+            var list = new List<(string, string)>();
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("translations", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+                return list;
+            foreach (JsonElement t in arr.EnumerateArray())
             {
-                string key = lines[i].Trim();
-                if (key.Length == 0) continue;
-                result[i] = Cache.TryGetValue(CacheKey(targetLanguage, key), out var t) ? t : null;
+                string text = t.TryGetProperty("text", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : string.Empty;
+                string detected = t.TryGetProperty("detected_source_language", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? string.Empty : string.Empty;
+                list.Add((text, detected));
             }
-            return result;
+            return list;
+        }
+
+        /// <summary>DeepL wants upper-case codes and an English/Portuguese variant.</summary>
+        public static string DeepLTargetCode(string code) => LanguageBase(code).ToLowerInvariant() switch
+        {
+            "en" => "EN-US",
+            "pt" => "PT-BR",
+            var other => other.ToUpperInvariant(),
+        };
+
+        // ---- Microsoft Translator v3.0 (https://learn.microsoft.com/azure/ai-services/translator/) ----
+
+        private static async Task TranslateMicrosoftAsync(List<string> unique, string targetLanguage, TranslationSettings settings,
+            string cachePrefix, CancellationToken ct)
+        {
+            string key = settings.ApiKey.Trim();
+            if (key.Length == 0) throw new InvalidOperationException("No Microsoft Translator key (Settings → Lyrics).");
+            string region = settings.Region.Trim();
+            string url = "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to="
+                + Uri.EscapeDataString(LanguageBase(targetLanguage).ToLowerInvariant());
+
+            // Limits: 1,000 items and 50,000 characters per request.
+            foreach (List<string> chunk in ChunkByCount(unique, 900, 40_000))
+            {
+                ct.ThrowIfCancellationRequested();
+                string body = JsonSerializer.Serialize(chunk.Select(t => new { Text = t }));
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json"),
+                };
+                request.Headers.TryAddWithoutValidation("Ocp-Apim-Subscription-Key", key);
+                if (region.Length > 0) request.Headers.TryAddWithoutValidation("Ocp-Apim-Subscription-Region", region);
+
+                string json = await SendAsync(request, "Microsoft Translator", ct).ConfigureAwait(false);
+                List<(string Text, string Detected)> parsed = ParseMicrosoftResponse(json);
+                for (int i = 0; i < chunk.Count; i++)
+                {
+                    string? translated = i < parsed.Count && !SameLanguage(parsed[i].Detected, targetLanguage) ? parsed[i].Text : null;
+                    Store(cachePrefix, chunk[i], translated);
+                }
+            }
+        }
+
+        /// <summary>Reads [{"detectedLanguage":{"language":"vi"},"translations":[{"text":"...","to":"en"}]}, ...].</summary>
+        public static List<(string Text, string Detected)> ParseMicrosoftResponse(string json)
+        {
+            var list = new List<(string, string)>();
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+            foreach (JsonElement item in doc.RootElement.EnumerateArray())
+            {
+                string detected = item.TryGetProperty("detectedLanguage", out var dl) && dl.ValueKind == JsonValueKind.Object
+                    && dl.TryGetProperty("language", out var lang) && lang.ValueKind == JsonValueKind.String
+                    ? lang.GetString() ?? string.Empty : string.Empty;
+                string text = string.Empty;
+                if (item.TryGetProperty("translations", out var tr) && tr.ValueKind == JsonValueKind.Array && tr.GetArrayLength() > 0
+                    && tr[0].TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+                {
+                    text = tx.GetString() ?? string.Empty;
+                }
+                list.Add((text, detected));
+            }
+            return list;
+        }
+
+        // ---- shared ----
+
+        private static async Task<string> SendAsync(HttpRequestMessage request, string serviceName, CancellationToken ct)
+        {
+            using HttpResponseMessage response = await Http.SendAsync(request, ct).ConfigureAwait(false);
+            string body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"{serviceName} answered {(int)response.StatusCode} {response.ReasonPhrase}");
+            return body;
+        }
+
+        private static void Store(string cachePrefix, string original, string? translated)
+        {
+            translated = translated?.Trim();
+            if (string.IsNullOrEmpty(translated) || string.Equals(translated, original, StringComparison.OrdinalIgnoreCase))
+                translated = null;
+            Cache[cachePrefix + original] = translated;
+        }
+
+        private static bool SameLanguage(string detected, string target) =>
+            detected.Length > 0 && string.Equals(LanguageBase(detected), LanguageBase(target), StringComparison.OrdinalIgnoreCase);
+
+        private static IEnumerable<List<string>> ChunkByCount(List<string> items, int maxCount, int maxChars)
+        {
+            var chunk = new List<string>();
+            int chars = 0;
+            foreach (string item in items)
+            {
+                if (chunk.Count > 0 && (chunk.Count >= maxCount || chars + item.Length > maxChars))
+                {
+                    yield return chunk;
+                    chunk = new List<string>();
+                    chars = 0;
+                }
+                chunk.Add(item);
+                chars += item.Length;
+            }
+            if (chunk.Count > 0) yield return chunk;
         }
 
         /// <summary>Reads the gtx answer: [[["translated","original",...],...],null,"vi",...].</summary>
@@ -143,6 +330,8 @@ namespace XivMediaPlayer.Lyrics
             return dash > 0 ? code.Substring(0, dash) : code;
         }
 
-        private static string CacheKey(string lang, string text) => lang + "\u0001" + text;
+        /// <summary>Cache per service (+ key) and language, so switching service translates again.</summary>
+        private static string CachePrefix(TranslationSettings settings, string lang) =>
+            settings.Fingerprint + "\u0001" + lang + "\u0001";
     }
 }

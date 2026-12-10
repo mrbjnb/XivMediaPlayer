@@ -38,6 +38,10 @@ namespace XivMediaPlayer.Lyrics
         public IReadOnlyList<LyricLine> Lines { get; init; } = Array.Empty<LyricLine>();
         /// <summary>e.g. "Hoàng Dũng – Nàng Thơ (LRCLib)".</summary>
         public string Source { get; init; } = string.Empty;
+        /// <summary>e.g. "Hoàng Dũng – Nàng Thơ" (for the full lyrics window).</summary>
+        public string Title { get; init; } = string.Empty;
+        /// <summary>False = untimed lyrics (LRCLib only had plain text): nothing to sync, full lyrics window only.</summary>
+        public bool IsTimed { get; init; } = true;
         /// <summary>Lyrics length minus video length in seconds (NaN = unknown).</summary>
         public double DurationDiffSeconds { get; init; } = double.NaN;
         public string? TranslationLanguage { get; init; }
@@ -46,7 +50,8 @@ namespace XivMediaPlayer.Lyrics
     }
 
     /// <summary>
-    /// Finds synced lyrics for the playing video (LRCLib) and translates them (Google gtx).
+    /// Finds synced lyrics for the playing video (LRCLib; untimed lyrics as a fallback) and translates
+    /// them (Google gtx by default, or DeepL / Microsoft Translator with the user's own key).
     /// Call <see cref="Update"/> every frame; work runs on background tasks.
     /// </summary>
     internal sealed class LyricsService : IDisposable
@@ -69,7 +74,7 @@ namespace XivMediaPlayer.Lyrics
 
         /// <param name="trackKey">Changes when a different video starts (URL + title).</param>
         public void Update(string trackKey, string? title, string? uploader, double? durationSeconds, bool isLive,
-            bool wantTranslation, string targetLanguage)
+            bool wantTranslation, string targetLanguage, TranslationSettings translation)
         {
             if (trackKey != _requestedKey)
             {
@@ -96,7 +101,7 @@ namespace XivMediaPlayer.Lyrics
             }
 
             TrackLyrics cur = _current;
-            string wantedTranslationKey = wantTranslation ? trackKey + "|" + targetLanguage : string.Empty;
+            string wantedTranslationKey = wantTranslation ? trackKey + "|" + targetLanguage + "|" + translation.Fingerprint : string.Empty;
             if (wantTranslation && cur.Status == LyricsStatus.Found && cur.Key == trackKey
                 && _translationRequestedFor != wantedTranslationKey)
             {
@@ -104,7 +109,7 @@ namespace XivMediaPlayer.Lyrics
                 _translateCts?.Cancel();
                 var tcts = new CancellationTokenSource();
                 _translateCts = tcts;
-                _ = Task.Run(() => TranslateAsync(cur, targetLanguage, tcts.Token));
+                _ = Task.Run(() => TranslateAsync(cur, targetLanguage, translation, tcts.Token));
             }
         }
 
@@ -145,14 +150,36 @@ namespace XivMediaPlayer.Lyrics
                 // Match against the title + channel name, so "Song" uploaded by "Artist" still matches.
                 string matchTitle = (title ?? string.Empty) + " " + cleaned;
                 LyricsMatch? best = null;
+                LyricsMatch? bestPlain = null; // untimed lyrics, only used when no timed lyrics fit
                 foreach (var query in queries)
                 {
                     ct.ThrowIfCancellationRequested();
                     List<LrcLibRecord> records = await query().ConfigureAwait(false);
                     LyricsMatch? m = LyricsMatcher.PickBest(records, matchTitle, uploader, durationSeconds);
                     if (m != null && (best == null || m.Score > best.Score)) best = m;
+                    LyricsMatch? p = LyricsMatcher.PickBest(records, matchTitle, uploader, durationSeconds, plainOnly: true);
+                    if (p != null && (bestPlain == null || p.Score > bestPlain.Score)) bestPlain = p;
                     if (best != null && best.Score >= 85) break; // good enough, don't ask LRCLib again
                     await Task.Delay(300, ct).ConfigureAwait(false); // LRCLib asks for a pause between requests
+                }
+
+                if (best == null && bestPlain != null)
+                {
+                    List<LyricLine> plain = LrcParser.ParsePlain(bestPlain.Record.PlainLyrics);
+                    if (plain.Count > 0)
+                    {
+                        string plainTitle = $"{bestPlain.Record.ArtistName} – {bestPlain.Record.TrackName}";
+                        _logInfo($"[Lyrics] Only untimed lyrics: {plainTitle}, {plain.Count} lines, score {bestPlain.Score:0}.");
+                        Publish(key, new TrackLyrics(key, LyricsStatus.Found, string.Empty)
+                        {
+                            Lines = plain,
+                            Source = plainTitle + " (LRCLib, not timed)",
+                            Title = plainTitle,
+                            IsTimed = false,
+                            DurationDiffSeconds = bestPlain.DurationDiffSeconds,
+                        });
+                        return;
+                    }
                 }
 
                 if (best == null)
@@ -169,12 +196,14 @@ namespace XivMediaPlayer.Lyrics
                     return;
                 }
 
-                string source = $"{best.Record.ArtistName} – {best.Record.TrackName} (LRCLib)";
+                string songTitle = $"{best.Record.ArtistName} – {best.Record.TrackName}";
+                string source = songTitle + " (LRCLib)";
                 _logInfo($"[Lyrics] Using {source}, {lines.Count} lines, score {best.Score:0}, length diff {best.DurationDiffSeconds:0.#} s.");
                 Publish(key, new TrackLyrics(key, LyricsStatus.Found, string.Empty)
                 {
                     Lines = lines,
                     Source = source,
+                    Title = songTitle,
                     DurationDiffSeconds = best.DurationDiffSeconds,
                 });
             }
@@ -188,12 +217,12 @@ namespace XivMediaPlayer.Lyrics
             }
         }
 
-        private async Task TranslateAsync(TrackLyrics found, string targetLanguage, CancellationToken ct)
+        private async Task TranslateAsync(TrackLyrics found, string targetLanguage, TranslationSettings translation, CancellationToken ct)
         {
             try
             {
                 var texts = found.Lines.Select(l => l.Text).ToList();
-                string?[] translated = await LyricsTranslator.TranslateAsync(texts, targetLanguage, ct).ConfigureAwait(false);
+                string?[] translated = await LyricsTranslator.TranslateAsync(texts, targetLanguage, translation, ct).ConfigureAwait(false);
                 Publish(found.Key, Copy(found, targetLanguage, translated, string.Empty));
             }
             catch (OperationCanceledException)
@@ -211,6 +240,8 @@ namespace XivMediaPlayer.Lyrics
             {
                 Lines = f.Lines,
                 Source = f.Source,
+                Title = f.Title,
+                IsTimed = f.IsTimed,
                 DurationDiffSeconds = f.DurationDiffSeconds,
                 TranslationLanguage = lang,
                 Translations = translations,

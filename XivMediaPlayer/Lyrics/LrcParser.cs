@@ -31,6 +31,21 @@ namespace XivMediaPlayer.Lyrics
         private static readonly Regex OffsetTag = new(@"^\[offset:\s*([+-]?\d+)\s*\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex Spaces = new(@"\s{2,}", RegexOptions.Compiled);
 
+        /// <summary>Untimed lyrics: one line per row, StartMs = -1. Blank rows are kept (verse breaks).</summary>
+        public static List<LyricLine> ParsePlain(string? text)
+        {
+            var result = new List<LyricLine>();
+            if (string.IsNullOrWhiteSpace(text)) return result;
+            foreach (string raw in text.Replace("\r", string.Empty).Split('\n'))
+            {
+                string line = Spaces.Replace(raw.Trim(), " ");
+                if (line.Length == 0 && (result.Count == 0 || result[^1].Text.Length == 0)) continue; // no double gaps
+                result.Add(new LyricLine(-1, line));
+            }
+            while (result.Count > 0 && result[^1].Text.Length == 0) result.RemoveAt(result.Count - 1);
+            return result;
+        }
+
         public static List<LyricLine> Parse(string? lrc)
         {
             var result = new List<LyricLine>();

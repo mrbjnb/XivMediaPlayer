@@ -458,6 +458,17 @@ namespace XivMediaPlayer.Windows
         // Lyrics subtitles (fork: NhaUwU). Translation targets are Latin-script languages only,
         // because the lyrics font only loads Latin + Vietnamese letters.
         private static readonly string[] LyricsLanguageCodes = { "en", "vi", "fr", "de", "es", "pt", "it", "id" };
+        private static readonly string[] LyricsServiceNames = { "Google Translate", "DeepL", "Microsoft Translator" };
+
+        private static void OpenUrl(string url)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
+            }
+            catch { }
+        }
+
         private static readonly string[] LyricsLanguageNames = { "English", "Vietnamese", "Français", "Deutsch", "Español", "Português", "Italiano", "Bahasa Indonesia" };
 
         private void DrawLyricsTab()
@@ -472,7 +483,7 @@ namespace XivMediaPlayer.Windows
             }
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip(Localize("Shows the current lyric line (and its translation) in a box while a video plays. Same as the Lyrics button on the video window or /media lyrics."));
+                ImGui.SetTooltip(Localize("Shows synced lyrics while a song plays. Works best with YouTube Music."));
             }
 
             bool locked = cfg.LyricsLocked;
@@ -543,10 +554,11 @@ namespace XivMediaPlayer.Windows
             ImGui.Separator();
             ImGui.TextUnformatted(Localize("Translation"));
 
-            bool showTranslation = cfg.LyricsShowTranslation;
-            if (ImGui.Checkbox(Localize("Show translation under each line"), ref showTranslation))
+            string[] showModes = { Localize("Original + translation"), Localize("Original only"), Localize("Translation only") };
+            int showMode = cfg.GetLyricsDisplayMode();
+            if (ImGui.Combo(Localize("Show"), ref showMode, showModes, showModes.Length))
             {
-                cfg.LyricsShowTranslation = showTranslation;
+                cfg.LyricsDisplayMode = showMode;
                 cfg.Save();
             }
 
@@ -558,11 +570,43 @@ namespace XivMediaPlayer.Windows
                 cfg.Save();
             }
 
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.PushTextWrapPos(0f);
-            ImGui.TextColored(new Vector4(0.7f, 0.7f, 0.7f, 1f), Localize("Lyrics come from LRCLib (lrclib.net), a free lyrics database; the box searches it by the video's title and length. Translation uses Google Translate's free web service, which can be slow or stop working. Hover the box to shift the timing (-0.5 s / +0.5 s) if the music video has an intro; the shift is saved per video."));
-            ImGui.PopTextWrapPos();
+            int service = Math.Clamp(cfg.LyricsTranslationService, 0, LyricsServiceNames.Length - 1);
+            if (ImGui.Combo(Localize("Translation service"), ref service, LyricsServiceNames, LyricsServiceNames.Length))
+            {
+                cfg.LyricsTranslationService = service;
+                cfg.Save();
+            }
+
+            if (service == 1) // DeepL
+            {
+                string key = cfg.LyricsDeepLApiKey ?? string.Empty;
+                if (ImGui.InputText(Localize("API key") + "##deeplkey", ref key, 200, ImGuiInputTextFlags.Password))
+                {
+                    cfg.LyricsDeepLApiKey = key.Trim();
+                    cfg.Save();
+                }
+                ImGui.SameLine();
+                if (ImGui.Button(Localize("Get key") + "##deepl")) OpenUrl("https://www.deepl.com/your-account/keys");
+            }
+            else if (service == 2) // Microsoft Translator
+            {
+                string key = cfg.LyricsMicrosoftApiKey ?? string.Empty;
+                if (ImGui.InputText(Localize("API key") + "##mskey", ref key, 200, ImGuiInputTextFlags.Password))
+                {
+                    cfg.LyricsMicrosoftApiKey = key.Trim();
+                    cfg.Save();
+                }
+                ImGui.SameLine();
+                if (ImGui.Button(Localize("Get key") + "##ms")) OpenUrl("https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation");
+
+                string region = cfg.LyricsMicrosoftRegion ?? string.Empty;
+                if (ImGui.InputText(Localize("Region") + "##msregion", ref region, 64))
+                {
+                    cfg.LyricsMicrosoftRegion = region.Trim();
+                    cfg.Save();
+                }
+            }
+
         }
 
         private void DrawAdvancedTab()

@@ -27,7 +27,7 @@ namespace XivMediaPlayer.Windows
 
         // Glyphs loaded into the lyrics font: Latin, Latin-1, Latin Extended A/B, combining marks,
         // Latin Extended Additional (all Vietnamese letters with tone marks), punctuation.
-        private static readonly ushort[] GlyphRanges =
+        internal static readonly ushort[] GlyphRanges =
         {
             0x0020, 0x024F,
             0x0300, 0x036F,
@@ -111,8 +111,46 @@ namespace XivMediaPlayer.Windows
                 _plugin.CurrentStreamer,
                 durationMs > 0 ? durationMs / 1000.0 : null,
                 _plugin.IsCurrentStreamLive,
-                cfg.LyricsShowTranslation,
-                string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim());
+                cfg.GetLyricsDisplayMode() != DisplayOriginalOnly,
+                string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim(),
+                GetTranslationSettings(cfg));
+        }
+
+        // Values of Configuration.LyricsDisplayMode.
+        internal const int DisplayBoth = 0;
+        internal const int DisplayOriginalOnly = 1;
+        internal const int DisplayTranslationOnly = 2;
+
+        internal static TranslationSettings GetTranslationSettings(XivMediaPlayer.Configuration cfg) => cfg.LyricsTranslationService switch
+        {
+            (int)TranslationService.DeepL => new TranslationSettings(TranslationService.DeepL, cfg.LyricsDeepLApiKey ?? string.Empty, string.Empty),
+            (int)TranslationService.Microsoft => new TranslationSettings(TranslationService.Microsoft, cfg.LyricsMicrosoftApiKey ?? string.Empty, cfg.LyricsMicrosoftRegion ?? string.Empty),
+            _ => TranslationSettings.Google,
+        };
+
+        /// <summary>
+        /// The text to show for one line in the chosen display mode: (main line, translation line).
+        /// "Translation only" falls back to the original when a line has no translation
+        /// (not translated yet, already in the target language, or translation failed).
+        /// </summary>
+        internal static (string Main, string? Second) LineTexts(TrackLyrics lyrics, int index, int mode)
+        {
+            string original = lyrics.Lines[index].Text;
+            string? translation = lyrics.Translations != null && index < lyrics.Translations.Count ? lyrics.Translations[index] : null;
+            return mode switch
+            {
+                DisplayOriginalOnly => (original, null),
+                DisplayTranslationOnly => (string.IsNullOrEmpty(translation) ? original : translation!, null),
+                _ => (original, translation),
+            };
+        }
+
+        /// <summary>Playback time for the lyrics (with this video's timing shift applied).</summary>
+        internal long LyricsTimeMs()
+        {
+            string urlKey = _plugin.LastStreamURL ?? string.Empty;
+            int offsetMs = urlKey.Length > 0 && _plugin.Config.LyricsOffsetsMs.TryGetValue(urlKey, out int o) ? o : 0;
+            return CurrentTimeMs() - offsetMs;
         }
 
         public override bool DrawConditions()
@@ -141,16 +179,12 @@ namespace XivMediaPlayer.Windows
             // Pick the line to show.
             string lyricText = string.Empty;
             string? translationText = null;
-            if (lyrics.Status == LyricsStatus.Found && lyrics.Lines.Count > 0)
+            if (lyrics.Status == LyricsStatus.Found && lyrics.IsTimed && lyrics.Lines.Count > 0)
             {
                 long t = CurrentTimeMs() - offsetMs;
                 int index = LrcParser.FindIndex(lyrics.Lines, t);
                 if (index >= 0)
-                {
-                    lyricText = lyrics.Lines[index].Text;
-                    if (cfg.LyricsShowTranslation && lyrics.Translations != null && index < lyrics.Translations.Count)
-                        translationText = lyrics.Translations[index];
-                }
+                    (lyricText, translationText) = LineTexts(lyrics, index, cfg.GetLyricsDisplayMode());
             }
             else if (PreviewActive && TrackKey.Length == 0)
             {
@@ -261,11 +295,11 @@ namespace XivMediaPlayer.Windows
                 _ => lyrics.Message,
             };
             if (!string.IsNullOrEmpty(lyrics.TranslationMessage)) status += "  |  " + lyrics.TranslationMessage;
-            if (lyrics.Status == LyricsStatus.Found && !double.IsNaN(lyrics.DurationDiffSeconds) && Math.Abs(lyrics.DurationDiffSeconds) > 4)
+            if (lyrics.Status == LyricsStatus.Found && lyrics.IsTimed && !double.IsNaN(lyrics.DurationDiffSeconds) && Math.Abs(lyrics.DurationDiffSeconds) > 4)
                 status += $"  |  lyrics are {Math.Abs(lyrics.DurationDiffSeconds):0} s {(lyrics.DurationDiffSeconds < 0 ? "shorter" : "longer")} than the video: timing may need a shift";
             ImGui.TextColored(new Vector4(0.85f, 0.85f, 0.85f, 1f), status);
 
-            bool canShift = urlKey.Length > 0 && lyrics.Status == LyricsStatus.Found;
+            bool canShift = urlKey.Length > 0 && lyrics.Status == LyricsStatus.Found && lyrics.IsTimed;
             if (!canShift) ImGui.BeginDisabled();
             if (ImGui.SmallButton("-0.5 s##lyr")) SetOffset(urlKey, offsetMs - 500);
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lyrics earlier");
@@ -278,6 +312,8 @@ namespace XivMediaPlayer.Windows
             if (ImGui.SmallButton("Reset##lyrshift")) SetOffset(urlKey, 0);
             if (!canShift) ImGui.EndDisabled();
 
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Full lyrics##lyr")) _plugin.FullLyricsWindow.Toggle();
             ImGui.SameLine();
             if (lyrics.Status == LyricsStatus.Error || lyrics.Status == LyricsStatus.NotFound)
             {
@@ -305,7 +341,7 @@ namespace XivMediaPlayer.Windows
         }
 
         /// <summary>Playback time in ms, smoothed between VLC's clock steps.</summary>
-        private long CurrentTimeMs()
+        internal long CurrentTimeMs()
         {
             var stream = _plugin.MediaManager?.ActiveStream;
             if (stream == null) return 0;
