@@ -48,6 +48,10 @@ namespace XivMediaPlayer.Windows
 
         private IFontHandle? _lyricFont;
         private IFontHandle? _translationFont;
+        // Full lyrics view has its own font size (Settings → Lyrics → Full lyrics).
+        private IFontHandle? _fullLyricFont;
+        private IFontHandle? _fullTranslationFont;
+        private int _builtFullFontSize;
         // Normal-size font for the controls, so Vietnamese artist/song names show correctly there too.
         private IFontHandle? _uiFont;
         private int _builtFontSize;
@@ -60,8 +64,13 @@ namespace XivMediaPlayer.Windows
         private long _lastRawTick;
 
         private bool _previewOn;
-        private bool _unisonKeyFailed;
-        private readonly IPluginLog _log;
+
+        // Box size per view: the size last set by the code (view switch / settings) or by dragging the corner.
+        private int _appliedView = -1;
+        private Vector2 _appliedSize;
+        private bool _sizeNeedsSave;
+        // Line heights from the last frame, for the One line default size (fits lyric + translation).
+        private float _oneLineDefaultHeight = 140f;
         // The Source dropdown's list is its own popup window: keep the controls up while it is open.
         private bool _sourceComboOpen;
 
@@ -76,7 +85,6 @@ namespace XivMediaPlayer.Windows
         {
             _plugin = plugin;
             _pluginInterface = pluginInterface;
-            _log = log;
             _service = new LyricsService(msg => log.Information(msg), (ex, msg) => log.Warning(ex, msg));
 
             Size = new Vector2(900, 170);
@@ -119,21 +127,6 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
             if (!cfg.LyricsEnabled) return;
 
-            if (string.IsNullOrEmpty(cfg.LyricsUnisonKeyId) && !_unisonKeyFailed)
-            {
-                // Tried once per session: if making the key fails, only Unison is skipped (empty key id).
-                try
-                {
-                    cfg.LyricsUnisonKeyId = UnisonClient.NewKeyId();
-                    cfg.Save();
-                }
-                catch (Exception ex)
-                {
-                    _unisonKeyFailed = true;
-                    _log.Warning(ex, "[Lyrics] Could not make the Unison key; Unison is skipped.");
-                }
-            }
-
             string key = TrackKey;
             long durationMs = key.Length > 0 ? _plugin.GetPlaybackDurationMs() : 0;
             var track = new TrackInfo(
@@ -147,7 +140,6 @@ namespace XivMediaPlayer.Windows
             _service.Update(
                 track,
                 LyricsSources.FromConfig(cfg.LyricsSource),
-                cfg.LyricsUnisonKeyId,
                 cfg.GetLyricsDisplayMode() != DisplayOriginalOnly,
                 string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim(),
                 GetTranslationSettings(cfg));
@@ -205,6 +197,8 @@ namespace XivMediaPlayer.Windows
             bool hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
             bool showControls = !locked && (hovered || PreviewActive || _sourceComboOpen);
             if (locked) _sourceComboOpen = false;
+
+            ApplyBoxSize(cfg);
 
             Vector2 winPos = ImGui.GetWindowPos();
             Vector2 winSize = ImGui.GetWindowSize();
@@ -385,8 +379,8 @@ namespace XivMediaPlayer.Windows
             {
                 string msg = PreviewActive && TrackKey.Length == 0 ? "(preview) Drag this box to move it, drag its corner to resize" : string.Empty;
                 if (msg.Length > 0)
-                    using (PushFont(_translationFont))
-                        DrawOutlinedCentered(drawList, msg, winPos.X + (winSize.X / 2f), viewTop,
+                    using (PushFont(_fullTranslationFont))
+                        DrawOutlined(drawList, msg, winPos.X + (padding * 2f), viewTop,
                             ImGui.ColorConvertFloat4ToU32(cfg.LyricsTranslationColor), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.85f)));
                 return;
             }
@@ -398,8 +392,8 @@ namespace XivMediaPlayer.Windows
 
             // Lay out every line (wrapped rows + translation rows).
             float lyricLineHeight, transLineHeight;
-            using (PushFont(_lyricFont)) lyricLineHeight = ImGui.GetTextLineHeight();
-            using (PushFont(_translationFont)) transLineHeight = ImGui.GetTextLineHeight();
+            using (PushFont(_fullLyricFont)) lyricLineHeight = ImGui.GetTextLineHeight();
+            using (PushFont(_fullTranslationFont)) transLineHeight = ImGui.GetTextLineHeight();
             float lineGap = lyricLineHeight * 0.35f;
 
             var blocks = new FullBlock[lyrics.Lines.Count];
@@ -409,8 +403,8 @@ namespace XivMediaPlayer.Windows
             {
                 (string main, string? second) = LineTexts(lyrics, i, mode);
                 List<string> mainRows, secondRows;
-                using (PushFont(_lyricFont)) mainRows = Wrap(main, maxWidth);
-                using (PushFont(_translationFont)) secondRows = string.IsNullOrEmpty(second) ? new List<string>() : Wrap(second!, maxWidth);
+                using (PushFont(_fullLyricFont)) mainRows = Wrap(main, maxWidth);
+                using (PushFont(_fullTranslationFont)) secondRows = string.IsNullOrEmpty(second) ? new List<string>() : Wrap(second!, maxWidth);
                 float h = mainRows.Count == 0 && secondRows.Count == 0
                     ? lyricLineHeight * 0.5f // instrumental gap / verse break
                     : (mainRows.Count * lyricLineHeight) + (secondRows.Count * transLineHeight);
@@ -442,7 +436,7 @@ namespace XivMediaPlayer.Windows
             Vector4 transNormal = cfg.LyricsTranslationColor;
             Vector4 transDim = new(transNormal.X, transNormal.Y, transNormal.Z, transNormal.W * 0.5f);
             uint outline = ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.85f));
-            float centerX = winPos.X + (winSize.X / 2f);
+            float leftX = winPos.X + (padding * 2f); // Full lyrics: left-aligned (15:35)
 
             drawList.PushClipRect(new Vector2(winPos.X, viewTop), new Vector2(winPos.X + winSize.X, viewBottom), true);
             for (int i = 0; i < blocks.Length; i++)
@@ -456,19 +450,19 @@ namespace XivMediaPlayer.Windows
                 uint mainColor = ImGui.ColorConvertFloat4ToU32(dimmed ? dim : normal);
                 uint secondColor = ImGui.ColorConvertFloat4ToU32(dimmed ? transDim : transNormal);
                 float rowY = top;
-                using (PushFont(_lyricFont))
+                using (PushFont(_fullLyricFont))
                 {
                     foreach (string row in b.Main)
                     {
-                        DrawOutlinedCentered(drawList, row, centerX, rowY, mainColor, outline);
+                        DrawOutlined(drawList, row, leftX, rowY, mainColor, outline);
                         rowY += lyricLineHeight;
                     }
                 }
-                using (PushFont(_translationFont))
+                using (PushFont(_fullTranslationFont))
                 {
                     foreach (string row in b.Second)
                     {
-                        DrawOutlinedCentered(drawList, row, centerX, rowY, secondColor, outline);
+                        DrawOutlined(drawList, row, leftX, rowY, secondColor, outline);
                         rowY += transLineHeight;
                     }
                 }
@@ -494,13 +488,8 @@ namespace XivMediaPlayer.Windows
             if (!string.IsNullOrEmpty(lyrics.TranslationMessage)) status += "  |  " + lyrics.TranslationMessage;
             var grey = new Vector4(0.85f, 0.85f, 0.85f, 1f);
             ImGui.TextColored(grey, status);
-            if (lyrics.Status == LyricsStatus.Found && lyrics.Credit.Length > 0)
-            {
-                float creditWidth = ImGui.CalcTextSize(lyrics.Credit).X;
-                float x = ImGui.GetWindowWidth() - creditWidth - left;
-                ImGui.SameLine(Math.Max(x, ImGui.GetCursorPosX() + 12f));
-                ImGui.TextColored(grey, lyrics.Credit);
-            }
+            if (lyrics.Status == LyricsStatus.Found && lyrics.Credits.Count > 0)
+                DrawCredits(lyrics.Credits, left, grey);
 
             // Row 2: [Source ▾] [One line | Full lyrics] [Auto-scroll] [Retry] [Lock] [Settings]
             ImGui.SetCursorPosX(left);
@@ -512,11 +501,11 @@ namespace XivMediaPlayer.Windows
             if (ImGui.BeginCombo("##lyrsource", comboLabel))
             {
                 _sourceComboOpen = true;
-                for (int i = 0; i < LyricsSources.Names.Length; i++)
+                foreach (LyricsSourceKind kind in LyricsSources.DropdownOrder)
                 {
-                    if (ImGui.Selectable(LyricsSources.Names[i] + "##lyrsrc" + i, i == (int)selected))
+                    if (ImGui.Selectable(LyricsSources.Name(kind) + "##lyrsrc" + (int)kind, kind == selected))
                     {
-                        cfg.LyricsSource = i;
+                        cfg.LyricsSource = (int)kind;
                         cfg.Save();
                     }
                 }
@@ -564,6 +553,114 @@ namespace XivMediaPlayer.Windows
             return clicked && !active;
         }
 
+        /// <summary>Credit parts right-aligned on the first hover row, " · " between them; parts with a link open it on click.</summary>
+        private static void DrawCredits(IReadOnlyList<CreditPart> credits, float margin, Vector4 grey)
+        {
+            const string sep = "  ·  ";
+            float total = 0f;
+            for (int i = 0; i < credits.Count; i++)
+                total += ImGui.CalcTextSize(credits[i].Text).X + (i > 0 ? ImGui.CalcTextSize(sep).X : 0f);
+            float x = ImGui.GetWindowWidth() - total - margin;
+            ImGui.SameLine(Math.Max(x, ImGui.GetCursorPosX() + 12f), 0f);
+            var link = new Vector4(0.55f, 0.78f, 1f, 1f);
+            for (int i = 0; i < credits.Count; i++)
+            {
+                if (i > 0)
+                {
+                    ImGui.SameLine(0f, 0f);
+                    ImGui.TextColored(grey, sep);
+                    ImGui.SameLine(0f, 0f);
+                }
+                CreditPart part = credits[i];
+                if (part.Url == null)
+                {
+                    ImGui.TextColored(grey, part.Text);
+                    continue;
+                }
+                ImGui.TextColored(link, part.Text);
+                if (ImGui.IsItemHovered())
+                {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+                    Vector2 min = ImGui.GetItemRectMin();
+                    Vector2 max = ImGui.GetItemRectMax();
+                    ImGui.GetWindowDrawList().AddLine(new Vector2(min.X, max.Y), max, ImGui.ColorConvertFloat4ToU32(link), 1f);
+                    ImGui.SetTooltip(part.Url);
+                }
+                if (ImGui.IsItemClicked()) OpenUrl(part.Url);
+            }
+        }
+
+        private static void OpenUrl(string url)
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
+            }
+            catch
+            {
+                // Same as SettingsWindow.OpenUrl: nothing to do if no browser opens.
+            }
+        }
+
+        /// <summary>Full lyrics font size: the setting, or 80% of the One line size when not set.</summary>
+        internal static int FullFontSize(XivMediaPlayer.Configuration cfg) =>
+            Math.Clamp(cfg.LyricsFullFontSizePx > 0 ? cfg.LyricsFullFontSizePx : (int)MathF.Round(cfg.LyricsFontSizePx * 0.8f), 12, 96);
+
+        private static readonly Vector2 DefaultFullSize = new(560f, 620f);
+        private const float DefaultOneLineWidth = 900f;
+
+        /// <summary>The box size for a view: the saved one, or the default (One line: fits lyric + translation).</summary>
+        internal Vector2 BoxSize(bool full)
+        {
+            var cfg = _plugin.Config;
+            Vector2 saved = full ? cfg.LyricsFullSize : cfg.LyricsOneLineSize;
+            if (saved.X >= 1f && saved.Y >= 1f) return saved;
+            return full ? DefaultFullSize : new Vector2(DefaultOneLineWidth, MathF.Round(_oneLineDefaultHeight));
+        }
+
+        /// <summary>
+        /// Switching view (or changing the size in Settings) sets the box to that view's size, keeping its bottom
+        /// edge and its middle where they were. Dragging the corner saves the new size for the current view.
+        /// </summary>
+        private void ApplyBoxSize(XivMediaPlayer.Configuration cfg)
+        {
+            // One line default height: controls on top + lyric line + translation line + padding.
+            float controls, lyricH, transH;
+            using (PushFont(_uiFont)) controls = 6f + ImGui.GetTextLineHeightWithSpacing() + ImGui.GetFrameHeightWithSpacing() + 4f;
+            using (PushFont(_lyricFont)) lyricH = ImGui.GetTextLineHeight();
+            using (PushFont(_translationFont)) transH = ImGui.GetTextLineHeight();
+            _oneLineDefaultHeight = controls + (lyricH * 1.15f) + transH + 26f;
+
+            bool full = cfg.LyricsFullView;
+            int view = full ? 1 : 0;
+            Vector2 want = BoxSize(full);
+            Vector2 cur = ImGui.GetWindowSize();
+            if (view != _appliedView || Vector2.Distance(want, _appliedSize) > 0.5f)
+            {
+                if (_appliedView >= 0)
+                {
+                    Vector2 pos = ImGui.GetWindowPos();
+                    ImGui.SetWindowPos(new Vector2(MathF.Round(pos.X + ((cur.X - want.X) / 2f)), MathF.Round(pos.Y + cur.Y - want.Y)));
+                }
+                ImGui.SetWindowSize(want);
+                _appliedView = view;
+                _appliedSize = want;
+            }
+            else if (Vector2.Distance(cur, _appliedSize) > 0.5f)
+            {
+                // The user dragged the corner (or the size limits changed it): remember it for this view.
+                if (full) cfg.LyricsFullSize = cur;
+                else cfg.LyricsOneLineSize = cur;
+                _appliedSize = cur;
+                _sizeNeedsSave = true;
+            }
+            if (_sizeNeedsSave && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                _sizeNeedsSave = false;
+                cfg.Save();
+            }
+        }
+
         private void SetFullView(bool full)
         {
             var cfg = _plugin.Config;
@@ -601,7 +698,12 @@ namespace XivMediaPlayer.Windows
         private static void DrawOutlinedCentered(ImDrawListPtr drawList, string text, float centerX, float y, uint color, uint outline)
         {
             float w = ImGui.CalcTextSize(text).X;
-            var pos = new Vector2(MathF.Round(centerX - (w / 2f)), MathF.Round(y));
+            DrawOutlined(drawList, text, centerX - (w / 2f), y, color, outline);
+        }
+
+        private static void DrawOutlined(ImDrawListPtr drawList, string text, float x, float y, uint color, uint outline)
+        {
+            var pos = new Vector2(MathF.Round(x), MathF.Round(y));
             float o = Math.Max(1f, ImGui.GetTextLineHeight() / 22f);
             drawList.AddText(pos + new Vector2(-o, 0), outline, text);
             drawList.AddText(pos + new Vector2(o, 0), outline, text);
@@ -633,7 +735,7 @@ namespace XivMediaPlayer.Windows
             return rows;
         }
 
-        /// <summary>(Re)builds the two fonts when the size setting changes (after it stays still for 0.4 s).</summary>
+        /// <summary>(Re)builds the fonts when a size setting changes (after it stays still for 0.4 s).</summary>
         private void EnsureFonts()
         {
             var cfg = _plugin.Config;
@@ -641,13 +743,16 @@ namespace XivMediaPlayer.Windows
             float scale = Math.Clamp(cfg.LyricsTranslationScale, 0.4f, 1.2f);
             long now = Environment.TickCount64;
 
-            if (_lyricFont != null && size == _builtFontSize && Math.Abs(scale - _builtTranslationScale) < 0.001f) return;
+            int fullSize = FullFontSize(cfg);
+            if (_lyricFont != null && size == _builtFontSize && fullSize == _builtFullFontSize
+                && Math.Abs(scale - _builtTranslationScale) < 0.001f) return;
 
             if (_lyricFont != null)
             {
-                if (size != _pendingFontSize)
+                int pendingKey = (size * 1000) + fullSize;
+                if (pendingKey != _pendingFontSize)
                 {
-                    _pendingFontSize = size;
+                    _pendingFontSize = pendingKey;
                     _pendingFontSince = now;
                     return;
                 }
@@ -656,9 +761,12 @@ namespace XivMediaPlayer.Windows
 
             _lyricFont?.Dispose();
             _translationFont?.Dispose();
+            _fullLyricFont?.Dispose();
+            _fullTranslationFont?.Dispose();
             _builtFontSize = size;
+            _builtFullFontSize = fullSize;
             _builtTranslationScale = scale;
-            _pendingFontSize = size;
+            _pendingFontSize = (size * 1000) + fullSize;
 
             var atlas = _pluginInterface.UiBuilder.FontAtlas;
             if (_uiFont == null)
@@ -673,6 +781,12 @@ namespace XivMediaPlayer.Windows
                 tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = lyricPx, GlyphRanges = GlyphRanges })));
             _translationFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
                 tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = transPx, GlyphRanges = GlyphRanges })));
+            float fullPx = fullSize;
+            float fullTransPx = MathF.Max(10f, fullSize * scale);
+            _fullLyricFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = fullPx, GlyphRanges = GlyphRanges })));
+            _fullTranslationFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = fullTransPx, GlyphRanges = GlyphRanges })));
         }
 
         public void Dispose()
@@ -680,6 +794,8 @@ namespace XivMediaPlayer.Windows
             _service.Dispose();
             _lyricFont?.Dispose();
             _translationFont?.Dispose();
+            _fullLyricFont?.Dispose();
+            _fullTranslationFont?.Dispose();
             _uiFont?.Dispose();
         }
 

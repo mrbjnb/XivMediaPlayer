@@ -14,7 +14,11 @@ namespace XivMediaPlayer.Lyrics
         YouTubeCaptions = 2,
         YouTubeMusic = 3,
         LrcLib = 4,
+        BetterLyrics = 5, // added after the others, so saved choices keep their meaning
     }
+
+    /// <summary>One piece of a credit line: text, optionally a link opened on click.</summary>
+    internal sealed record CreditPart(string Text, string? Url = null);
 
     /// <summary>Lyrics from one source for one video.</summary>
     internal sealed class SourceLyrics
@@ -32,23 +36,36 @@ namespace XivMediaPlayer.Lyrics
         public bool IsTimed { get; }
         /// <summary>"Artist – Song" when the source knows it; empty = use the video title.</summary>
         public string Title { get; init; } = string.Empty;
-        /// <summary>Credit line the source asks to show, e.g. "Source: LyricFind" (YouTube Music). Empty = none.</summary>
-        public string Credit { get; init; } = string.Empty;
+        /// <summary>Credit shown on the right of the hover row, e.g. YouTube Music's "Source: LyricFind",
+        /// "Lyrics from Unison · &lt;submitter&gt;" (both linked, required by Unison's docs). Empty = none.</summary>
+        public IReadOnlyList<CreditPart> Credits { get; init; } = Array.Empty<CreditPart>();
     }
 
     internal static class LyricsSources
     {
-        /// <summary>Order Auto tries the sources in: timed sources first (decided 2026-12-10 14:45).</summary>
+        /// <summary>Order Auto tries the sources in: Better Lyrics first (15:32), then the other timed sources (14:45).</summary>
         public static readonly LyricsSourceKind[] AutoOrder =
         {
+            LyricsSourceKind.BetterLyrics,
             LyricsSourceKind.Unison,
             LyricsSourceKind.YouTubeCaptions,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
         };
 
-        /// <summary>Dropdown labels, indexed by <see cref="LyricsSourceKind"/>.</summary>
-        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib" };
+        /// <summary>Labels, indexed by <see cref="LyricsSourceKind"/>.</summary>
+        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics" };
+
+        /// <summary>Order of the Source dropdown: Auto, then the same order Auto tries.</summary>
+        public static readonly LyricsSourceKind[] DropdownOrder =
+        {
+            LyricsSourceKind.Auto,
+            LyricsSourceKind.BetterLyrics,
+            LyricsSourceKind.Unison,
+            LyricsSourceKind.YouTubeCaptions,
+            LyricsSourceKind.YouTubeMusic,
+            LyricsSourceKind.LrcLib,
+        };
 
         public static LyricsSourceKind FromConfig(int value) =>
             value >= 0 && value < Names.Length ? (LyricsSourceKind)value : LyricsSourceKind.Auto;

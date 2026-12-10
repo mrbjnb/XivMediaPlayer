@@ -471,6 +471,24 @@ namespace XivMediaPlayer.Windows
 
         private static readonly string[] LyricsLanguageNames = { "English", "Vietnamese", "Français", "Deutsch", "Español", "Português", "Italiano", "Bahasa Indonesia" };
 
+        /// <summary>Box width/height sliders for one view of the lyrics box (same values as dragging its corner).</summary>
+        private void DrawLyricsBoxSize(bool full)
+        {
+            var cfg = _plugin.Config;
+            Vector2 size = _plugin.LyricsWindow.BoxSize(full);
+            int w = (int)MathF.Round(size.X);
+            int h = (int)MathF.Round(size.Y);
+            string id = full ? "##lyrfull" : "##lyroneline";
+            bool changed = ImGui.SliderInt(Localize("Box width (px)") + id, ref w, 240, 3840);
+            changed |= ImGui.SliderInt(Localize("Box height (px)") + id, ref h, 60, 2160);
+            if (changed)
+            {
+                if (full) cfg.LyricsFullSize = new Vector2(w, h);
+                else cfg.LyricsOneLineSize = new Vector2(w, h);
+                cfg.Save();
+            }
+        }
+
         private void DrawLyricsTab()
         {
             var cfg = _plugin.Config;
@@ -512,12 +530,24 @@ namespace XivMediaPlayer.Windows
             ImGui.Separator();
             ImGui.TextUnformatted(Localize("Look"));
 
+            ImGui.TextDisabled(Localize("One line"));
             int fontSize = cfg.LyricsFontSizePx;
-            if (ImGui.SliderInt(Localize("Font size (px)"), ref fontSize, 12, 96))
+            if (ImGui.SliderInt(Localize("Font size (px)") + "##lyroneline", ref fontSize, 12, 96))
             {
                 cfg.LyricsFontSizePx = fontSize;
                 cfg.Save();
             }
+            DrawLyricsBoxSize(full: false);
+
+            ImGui.TextDisabled(Localize("Full lyrics"));
+            int fullFont = XivMediaPlayer.Windows.LyricsWindow.FullFontSize(cfg);
+            if (ImGui.SliderInt(Localize("Font size (px)") + "##lyrfull", ref fullFont, 12, 96))
+            {
+                cfg.LyricsFullFontSizePx = fullFont;
+                cfg.Save();
+            }
+            DrawLyricsBoxSize(full: true);
+            ImGui.Spacing();
 
             float transScale = cfg.LyricsTranslationScale * 100f;
             if (ImGui.SliderFloat(Localize("Translation size (%)"), ref transScale, 40f, 120f, "%.0f"))
