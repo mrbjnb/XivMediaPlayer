@@ -17,6 +17,16 @@ namespace XivMediaPlayer.Lyrics
         Error,
     }
 
+    /// <summary>What the lyrics code needs to know about the playing video.</summary>
+    internal sealed record TrackInfo(
+        string Key,
+        string? Title,
+        string? Uploader,
+        double? DurationSeconds,
+        bool IsLive,
+        string? VideoId,
+        CaptionTrack? Caption);
+
     /// <summary>
     /// Everything the lyrics box needs for one track. Replaced as a whole (never changed in place),
     /// so the draw thread always reads a consistent copy.
@@ -36,32 +46,40 @@ namespace XivMediaPlayer.Lyrics
         public LyricsStatus Status { get; }
         public string Message { get; }
         public IReadOnlyList<LyricLine> Lines { get; init; } = Array.Empty<LyricLine>();
-        /// <summary>e.g. "Hoàng Dũng – Nàng Thơ (LRCLib)".</summary>
-        public string Source { get; init; } = string.Empty;
-        /// <summary>e.g. "Hoàng Dũng – Nàng Thơ" (for the full lyrics window).</summary>
+        /// <summary>Source the lines came from (for Auto: the one Auto picked).</summary>
+        public LyricsSourceKind UsedSource { get; init; } = LyricsSourceKind.Auto;
+        /// <summary>"Artist – Song" when the source knows it; empty = show the video title.</summary>
         public string Title { get; init; } = string.Empty;
-        /// <summary>False = untimed lyrics (LRCLib only had plain text): nothing to sync, full lyrics window only.</summary>
+        /// <summary>Credit shown on the right of the status line (YouTube Music: "Source: LyricFind").</summary>
+        public string Credit { get; init; } = string.Empty;
+        /// <summary>False = text only: One line view shows "Cannot find proper sync for this video".</summary>
         public bool IsTimed { get; init; } = true;
-        /// <summary>Lyrics length minus video length in seconds (NaN = unknown).</summary>
-        public double DurationDiffSeconds { get; init; } = double.NaN;
         public string? TranslationLanguage { get; init; }
         public IReadOnlyList<string?>? Translations { get; init; }
         public string TranslationMessage { get; init; } = string.Empty;
     }
 
     /// <summary>
-    /// Finds synced lyrics for the playing video (LRCLib; untimed lyrics as a fallback) and translates
-    /// them (Google gtx by default, or DeepL / Microsoft Translator with the user's own key).
-    /// Call <see cref="Update"/> every frame; work runs on background tasks.
+    /// Finds lyrics for the playing video from the chosen source (Auto = first source that has them,
+    /// timed sources first: Unison → YouTube captions → YouTube Music lyrics → LRCLib) and translates them.
+    /// Results of each source are kept for the playing video, so switching the Source dropdown back and
+    /// forth doesn't ask again. Call <see cref="Update"/> every frame; work runs on background tasks.
     /// </summary>
     internal sealed class LyricsService : IDisposable
     {
         private readonly Action<string> _logInfo;
         private readonly Action<Exception, string> _logWarning;
-        private CancellationTokenSource? _cts;
+
+        private readonly object _lock = new();
+        private readonly Dictionary<LyricsSourceKind, Task<SourceLyrics?>> _sourceTasks = new();
+        private CancellationTokenSource? _trackCts;
         private CancellationTokenSource? _translateCts;
+
         private volatile TrackLyrics _current = TrackLyrics.Empty;
-        private volatile string _requestedKey = string.Empty;
+        private string _requestedKey = string.Empty;
+        private LyricsSourceKind _requestedSource = LyricsSourceKind.Auto;
+        private bool _reloadRequested;
+        private int _generation; // changes with every new request; guarded by _lock
         private string _translationRequestedFor = string.Empty;
 
         public LyricsService(Action<string> logInfo, Action<Exception, string> logWarning)
@@ -72,139 +90,122 @@ namespace XivMediaPlayer.Lyrics
 
         public TrackLyrics Current => _current;
 
-        /// <param name="trackKey">Changes when a different video starts (URL + title).</param>
-        public void Update(string trackKey, string? title, string? uploader, double? durationSeconds, bool isLive,
+        public void Update(TrackInfo track, LyricsSourceKind source, string unisonKeyId,
             bool wantTranslation, string targetLanguage, TranslationSettings translation)
         {
-            if (trackKey != _requestedKey)
+            bool trackChanged = track.Key != _requestedKey;
+            if (trackChanged || source != _requestedSource || _reloadRequested)
             {
-                _requestedKey = trackKey;
+                bool reload = _reloadRequested;
+                _reloadRequested = false;
+                _requestedKey = track.Key;
+                _requestedSource = source;
                 _translationRequestedFor = string.Empty;
-                CancelAll();
-
-                if (trackKey.Length == 0)
+                _translateCts?.Cancel();
+                _translateCts = null;
+                // Under the lock, so a background result for the old request can't land after this.
+                lock (_lock)
                 {
-                    _current = TrackLyrics.Empty;
-                    return;
-                }
-                if (isLive)
-                {
-                    _current = new TrackLyrics(trackKey, LyricsStatus.Live, "Live stream: no synced lyrics.");
-                    return;
-                }
+                    int generation = ++_generation;
 
-                _current = new TrackLyrics(trackKey, LyricsStatus.Searching, "Searching lyrics…");
-                var cts = new CancellationTokenSource();
-                _cts = cts;
-                _ = Task.Run(() => FindAsync(trackKey, title, uploader, durationSeconds, cts.Token));
+                    if (trackChanged || reload)
+                    {
+                        _trackCts?.Cancel();
+                        _trackCts = null;
+                        _sourceTasks.Clear();
+                    }
+
+                    if (track.Key.Length == 0)
+                    {
+                        _current = TrackLyrics.Empty;
+                        return;
+                    }
+                    if (track.IsLive)
+                    {
+                        _current = new TrackLyrics(track.Key, LyricsStatus.Live, "Live stream: no lyrics.");
+                        return;
+                    }
+
+                    _trackCts ??= new CancellationTokenSource();
+                    CancellationToken ct = _trackCts.Token;
+                    _current = new TrackLyrics(track.Key, LyricsStatus.Searching, "Searching lyrics…");
+                    _ = Task.Run(() => ResolveAsync(track, source, unisonKeyId, generation, ct));
+                }
                 return;
             }
 
             TrackLyrics cur = _current;
-            string wantedTranslationKey = wantTranslation ? trackKey + "|" + targetLanguage + "|" + translation.Fingerprint : string.Empty;
-            if (wantTranslation && cur.Status == LyricsStatus.Found && cur.Key == trackKey
+            string wantedTranslationKey = wantTranslation
+                ? _generation + "|" + targetLanguage + "|" + translation.Fingerprint
+                : string.Empty;
+            if (wantTranslation && cur.Status == LyricsStatus.Found && cur.Key == track.Key
                 && _translationRequestedFor != wantedTranslationKey)
             {
                 _translationRequestedFor = wantedTranslationKey;
                 _translateCts?.Cancel();
                 var tcts = new CancellationTokenSource();
                 _translateCts = tcts;
-                _ = Task.Run(() => TranslateAsync(cur, targetLanguage, translation, tcts.Token));
+                int generation = _generation;
+                _ = Task.Run(() => TranslateAsync(cur, generation, targetLanguage, translation, tcts.Token));
             }
         }
 
         /// <summary>Search again for the current track (the "Retry" button).</summary>
-        public void Reload()
-        {
-            _requestedKey = "\u0000reload";
-        }
+        public void Reload() => _reloadRequested = true;
 
-        private async Task FindAsync(string key, string? title, string? uploader, double? durationSeconds, CancellationToken ct)
+        private async Task ResolveAsync(TrackInfo track, LyricsSourceKind selection, string unisonKeyId, int generation, CancellationToken ct)
         {
             try
             {
-                string cleaned = LyricsMatcher.CleanTitle(title);
-                string cleanUploader = LyricsMatcher.CleanUploader(uploader);
-                if (cleaned.Length == 0)
-                {
-                    Publish(key, new TrackLyrics(key, LyricsStatus.NotFound, "No title to search for."));
-                    return;
-                }
+                LyricsSourceKind[] kinds = selection == LyricsSourceKind.Auto ? LyricsSources.AutoOrder : new[] { selection };
+                SourceLyrics? firstAny = null;
+                SourceLyrics? chosen = null;
+                Exception? lastError = null;
 
-                var queries = new List<Func<Task<List<LrcLibRecord>>>>();
-                var split = LyricsMatcher.SplitArtistTrack(cleaned);
-                string plainQuery = split.HasValue ? split.Value.Left + " " + split.Value.Right : cleaned;
-                queries.Add(() => LrcLibClient.SearchAsync(plainQuery, ct));
-                if (split.HasValue)
-                {
-                    var s = split.Value;
-                    queries.Add(() => LrcLibClient.SearchAsync(s.Right, s.Left, ct));
-                    queries.Add(() => LrcLibClient.SearchAsync(s.Left, s.Right, ct));
-                }
-                else if (cleanUploader.Length > 0
-                         && !LyricsMatcher.Normalize(cleaned).Contains(LyricsMatcher.Normalize(cleanUploader)))
-                {
-                    queries.Add(() => LrcLibClient.SearchAsync(cleaned, cleanUploader, ct));
-                }
-
-                // Match against the title + channel name, so "Song" uploaded by "Artist" still matches.
-                string matchTitle = (title ?? string.Empty) + " " + cleaned;
-                LyricsMatch? best = null;
-                LyricsMatch? bestPlain = null; // untimed lyrics, only used when no timed lyrics fit
-                foreach (var query in queries)
+                foreach (LyricsSourceKind kind in kinds)
                 {
                     ct.ThrowIfCancellationRequested();
-                    List<LrcLibRecord> records = await query().ConfigureAwait(false);
-                    LyricsMatch? m = LyricsMatcher.PickBest(records, matchTitle, uploader, durationSeconds);
-                    if (m != null && (best == null || m.Score > best.Score)) best = m;
-                    LyricsMatch? p = LyricsMatcher.PickBest(records, matchTitle, uploader, durationSeconds, plainOnly: true);
-                    if (p != null && (bestPlain == null || p.Score > bestPlain.Score)) bestPlain = p;
-                    if (best != null && best.Score >= 85) break; // good enough, don't ask LRCLib again
-                    await Task.Delay(300, ct).ConfigureAwait(false); // LRCLib asks for a pause between requests
-                }
-
-                if (best == null && bestPlain != null)
-                {
-                    List<LyricLine> plain = LrcParser.ParsePlain(bestPlain.Record.PlainLyrics);
-                    if (plain.Count > 0)
+                    SourceLyrics? result;
+                    try
                     {
-                        string plainTitle = $"{bestPlain.Record.ArtistName} – {bestPlain.Record.TrackName}";
-                        _logInfo($"[Lyrics] Only untimed lyrics: {plainTitle}, {plain.Count} lines, score {bestPlain.Score:0}.");
-                        Publish(key, new TrackLyrics(key, LyricsStatus.Found, string.Empty)
-                        {
-                            Lines = plain,
-                            Source = plainTitle + " (LRCLib, not timed)",
-                            Title = plainTitle,
-                            IsTimed = false,
-                            DurationDiffSeconds = bestPlain.DurationDiffSeconds,
-                        });
-                        return;
+                        result = await GetSource(kind, track, unisonKeyId, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logWarning(ex, $"[Lyrics] {LyricsSources.Name(kind)} failed.");
+                        lastError = ex;
+                        continue;
+                    }
+                    if (result == null) continue;
+                    firstAny ??= result;
+                    if (result.IsTimed)
+                    {
+                        chosen = result;
+                        break;
                     }
                 }
+                chosen ??= firstAny;
 
-                if (best == null)
+                if (chosen == null)
                 {
-                    _logInfo($"[Lyrics] No synced lyrics on LRCLib for \"{cleaned}\".");
-                    Publish(key, new TrackLyrics(key, LyricsStatus.NotFound, "No synced lyrics found on LRCLib."));
+                    Publish(generation, lastError != null
+                        ? new TrackLyrics(track.Key, LyricsStatus.Error, "Lyrics search failed: " + lastError.Message)
+                        : new TrackLyrics(track.Key, LyricsStatus.NotFound, "No lyrics found"));
                     return;
                 }
 
-                List<LyricLine> lines = LrcParser.Parse(best.Record.SyncedLyrics);
-                if (lines.Count == 0)
+                _logInfo($"[Lyrics] Using {LyricsSources.Name(chosen.Source)}: {chosen.Lines.Count} lines, {(chosen.IsTimed ? "timed" : "not timed")}.");
+                Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Found, string.Empty)
                 {
-                    Publish(key, new TrackLyrics(key, LyricsStatus.NotFound, "Lyrics found, but they have no timing."));
-                    return;
-                }
-
-                string songTitle = $"{best.Record.ArtistName} – {best.Record.TrackName}";
-                string source = songTitle + " (LRCLib)";
-                _logInfo($"[Lyrics] Using {source}, {lines.Count} lines, score {best.Score:0}, length diff {best.DurationDiffSeconds:0.#} s.");
-                Publish(key, new TrackLyrics(key, LyricsStatus.Found, string.Empty)
-                {
-                    Lines = lines,
-                    Source = source,
-                    Title = songTitle,
-                    DurationDiffSeconds = best.DurationDiffSeconds,
+                    Lines = chosen.Lines,
+                    UsedSource = chosen.Source,
+                    Title = chosen.Title,
+                    Credit = chosen.Credit,
+                    IsTimed = chosen.IsTimed,
                 });
             }
             catch (OperationCanceledException)
@@ -213,17 +214,99 @@ namespace XivMediaPlayer.Lyrics
             catch (Exception ex)
             {
                 _logWarning(ex, "[Lyrics] Lyrics search failed.");
-                Publish(key, new TrackLyrics(key, LyricsStatus.Error, "Lyrics search failed: " + ex.Message));
+                Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Error, "Lyrics search failed: " + ex.Message));
             }
         }
 
-        private async Task TranslateAsync(TrackLyrics found, string targetLanguage, TranslationSettings translation, CancellationToken ct)
+        /// <summary>One request per source per video: later calls get the same task (and its result or error).</summary>
+        private Task<SourceLyrics?> GetSource(LyricsSourceKind kind, TrackInfo track, string unisonKeyId, CancellationToken ct)
+        {
+            lock (_lock)
+            {
+                if (!_sourceTasks.TryGetValue(kind, out Task<SourceLyrics?>? task))
+                {
+                    task = FetchAsync(kind, track, unisonKeyId, ct);
+                    _sourceTasks[kind] = task;
+                }
+                return task;
+            }
+        }
+
+        private async Task<SourceLyrics?> FetchAsync(LyricsSourceKind kind, TrackInfo track, string unisonKeyId, CancellationToken ct)
+        {
+            await Task.Yield();
+            switch (kind)
+            {
+                case LyricsSourceKind.Unison:
+                    if (track.VideoId == null || unisonKeyId.Length == 0) return null;
+                    return await UnisonClient.GetAsync(track.VideoId, unisonKeyId, ct).ConfigureAwait(false);
+                case LyricsSourceKind.YouTubeCaptions:
+                    if (track.Caption == null) return null;
+                    return await YouTubeCaptions.GetAsync(track.Caption, ct).ConfigureAwait(false);
+                case LyricsSourceKind.YouTubeMusic:
+                    if (track.VideoId == null) return null;
+                    return await YouTubeMusicLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
+                case LyricsSourceKind.LrcLib:
+                    return await FindOnLrcLibAsync(track, ct).ConfigureAwait(false);
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>LRCLib by title (+ channel name), best match by name and length. Always returned without timing.</summary>
+        private async Task<SourceLyrics?> FindOnLrcLibAsync(TrackInfo track, CancellationToken ct)
+        {
+            string cleaned = LyricsMatcher.CleanTitle(track.Title);
+            string cleanUploader = LyricsMatcher.CleanUploader(track.Uploader);
+            if (cleaned.Length == 0) return null;
+
+            var queries = new List<Func<Task<List<LrcLibRecord>>>>();
+            var split = LyricsMatcher.SplitArtistTrack(cleaned);
+            string plainQuery = split.HasValue ? split.Value.Left + " " + split.Value.Right : cleaned;
+            queries.Add(() => LrcLibClient.SearchAsync(plainQuery, ct));
+            if (split.HasValue)
+            {
+                var s = split.Value;
+                queries.Add(() => LrcLibClient.SearchAsync(s.Right, s.Left, ct));
+                queries.Add(() => LrcLibClient.SearchAsync(s.Left, s.Right, ct));
+            }
+            else if (cleanUploader.Length > 0
+                     && !LyricsMatcher.Normalize(cleaned).Contains(LyricsMatcher.Normalize(cleanUploader)))
+            {
+                queries.Add(() => LrcLibClient.SearchAsync(cleaned, cleanUploader, ct));
+            }
+
+            // Match against the title + channel name, so "Song" uploaded by "Artist" still matches.
+            string matchTitle = (track.Title ?? string.Empty) + " " + cleaned;
+            LyricsMatch? best = null;
+            for (int i = 0; i < queries.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (i > 0) await Task.Delay(300, ct).ConfigureAwait(false); // LRCLib asks for a pause between requests
+                List<LrcLibRecord> records = await queries[i]().ConfigureAwait(false);
+                LyricsMatch? m = LyricsMatcher.PickBest(records, matchTitle, track.Uploader, track.DurationSeconds);
+                if (m != null && (best == null || m.Score > best.Score)) best = m;
+                if (best != null && best.Score >= 85) break; // good enough, don't ask LRCLib again
+            }
+            if (best == null) return null;
+
+            List<LyricLine> lines = !string.IsNullOrWhiteSpace(best.Record.PlainLyrics)
+                ? LrcParser.ParsePlain(best.Record.PlainLyrics)
+                : LyricsSources.Untimed(LrcParser.Parse(best.Record.SyncedLyrics));
+            if (lines.Count == 0) return null;
+            return new SourceLyrics(LyricsSourceKind.LrcLib, lines, false)
+            {
+                Title = $"{best.Record.ArtistName} – {best.Record.TrackName}",
+            };
+        }
+
+        private async Task TranslateAsync(TrackLyrics found, int generation, string targetLanguage, TranslationSettings translation, CancellationToken ct)
         {
             try
             {
                 var texts = found.Lines.Select(l => l.Text).ToList();
                 string?[] translated = await LyricsTranslator.TranslateAsync(texts, targetLanguage, translation, ct).ConfigureAwait(false);
-                Publish(found.Key, Copy(found, targetLanguage, translated, string.Empty));
+                Publish(generation, Copy(found, targetLanguage, translated, string.Empty));
             }
             catch (OperationCanceledException)
             {
@@ -231,7 +314,7 @@ namespace XivMediaPlayer.Lyrics
             catch (Exception ex)
             {
                 _logWarning(ex, "[Lyrics] Translation failed.");
-                Publish(found.Key, Copy(found, null, null, "Translation failed: " + ex.Message));
+                Publish(generation, Copy(found, null, null, "Translation failed: " + ex.Message));
             }
         }
 
@@ -239,29 +322,28 @@ namespace XivMediaPlayer.Lyrics
             new(f.Key, f.Status, f.Message)
             {
                 Lines = f.Lines,
-                Source = f.Source,
+                UsedSource = f.UsedSource,
                 Title = f.Title,
+                Credit = f.Credit,
                 IsTimed = f.IsTimed,
-                DurationDiffSeconds = f.DurationDiffSeconds,
                 TranslationLanguage = lang,
                 Translations = translations,
                 TranslationMessage = message,
             };
 
-        /// <summary>Only publish if that track is still the one playing.</summary>
-        private void Publish(string key, TrackLyrics value)
+        /// <summary>Only publish if nothing changed since the request (same track, same source, no retry).</summary>
+        private void Publish(int generation, TrackLyrics value)
         {
-            if (key == _requestedKey) _current = value;
+            lock (_lock)
+            {
+                if (generation == _generation) _current = value;
+            }
         }
 
-        private void CancelAll()
+        public void Dispose()
         {
-            _cts?.Cancel();
-            _cts = null;
+            _trackCts?.Cancel();
             _translateCts?.Cancel();
-            _translateCts = null;
         }
-
-        public void Dispose() => CancelAll();
     }
 }

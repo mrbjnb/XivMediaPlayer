@@ -61,9 +61,9 @@ namespace XivMediaPlayer
         internal WatchPartyWindow WatchPartyWindow => _watchPartyWindow;
         private readonly LyricsWindow _lyricsWindow;
         internal LyricsWindow LyricsWindow => _lyricsWindow;
-        private readonly FullLyricsWindow _fullLyricsWindow;
-        internal FullLyricsWindow FullLyricsWindow => _fullLyricsWindow;
         internal string CurrentMediaTitle => _currentMediaTitle;
+        /// <summary>Uploaded caption track in the song's language, for lyrics (fork: NhaUwU). Null = none / not looked up.</summary>
+        internal XivMediaPlayer.Lyrics.CaptionTrack? CurrentCaptionTrack => _currentCaptionTrack;
         internal bool IsCurrentStreamLive => _lastStreamIsLive;
         public ITextureProvider TextureProvider => _textureProvider;
         private WorldVideoRenderer _worldRenderer;
@@ -163,6 +163,7 @@ namespace XivMediaPlayer
         private double? _currentMediaDurationMs;
         private string _currentStreamer = "";
         private string _currentMediaTitle = "";
+        private XivMediaPlayer.Lyrics.CaptionTrack? _currentCaptionTrack;
         private bool _streamWasPlaying;
         private bool _disposed;
         private bool _bgmWasMutedByUs;
@@ -836,7 +837,6 @@ namespace XivMediaPlayer
 
             _watchPartyWindow = new WatchPartyWindow(this);
             _lyricsWindow = new LyricsWindow(this, _pluginInterface, _pluginLog);
-            _fullLyricsWindow = new FullLyricsWindow(this, _lyricsWindow, _pluginInterface);
 
             // Initialize command manager for dependency updates
             var updateCommandManager = new CommandManager(commandManager, _pluginLog, depUpdateManager);
@@ -847,7 +847,6 @@ namespace XivMediaPlayer
             _windowSystem.AddWindow(_depthPreviewWindow);
             _windowSystem.AddWindow(_watchPartyWindow);
             _windowSystem.AddWindow(_lyricsWindow);
-            _windowSystem.AddWindow(_fullLyricsWindow);
 
             // Register draw + config UI
             _pluginInterface.UiBuilder.Draw += OnDraw;
@@ -1630,6 +1629,7 @@ namespace XivMediaPlayer
 
                     _lastStreamURL = normalizedUrl;
                     _currentStreamer = "Emulation";
+                    _currentCaptionTrack = null;
                     _streamURLs = new string[] { normalizedUrl };
                     _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
 
@@ -1669,6 +1669,7 @@ namespace XivMediaPlayer
                 _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, startTimeMs, httpHeaders);
                 _lastStreamURL = url;
                 _currentStreamer = "Stream";
+                _currentCaptionTrack = null;
                 PrintVerbose(@"[Media Player] Playing stream!" +
                   "\r\nUse \"/media video\" to toggle the video feed." +
                   "\r\nUse \"/media stop\" to stop the stream.");
@@ -2301,6 +2302,7 @@ namespace XivMediaPlayer
                         _currentMediaDurationMs = null;
                         _currentStreamer = "Direct Stream";
                         _currentMediaTitle = "Direct Stream";
+                        _currentCaptionTrack = null;
 
                         PrintVerbose("[Media Player] Playing direct stream!\r\nUse \"/media video\" to toggle the video feed.\r\nUse \"/media stop\" to stop.");
 
@@ -2494,6 +2496,10 @@ namespace XivMediaPlayer
                     string title = metadata?.Title;
                     if (string.IsNullOrWhiteSpace(title) || title == "Unknown") title = url;
                     string uploader = metadata?.Uploader ?? "";
+                    // Lyrics (fork: NhaUwU): uploaded caption track in the song's language. Only the normal
+                    // --dump-json metadata has the caption lists; SABR's light metadata doesn't (on purpose).
+                    var captionTrack = XivMediaPlayer.Lyrics.YouTubeCaptions.PickTrack(
+                        ToCaptionFormats(metadata?.Subtitles), ToCaptionFormats(metadata?.AutomaticCaptions));
 
                     // Twitch streams often don't explicitly return is_live=true, but they lack a duration!
                     // Also explicitly check if it's a twitch channel URL (not a video)
@@ -2563,6 +2569,7 @@ namespace XivMediaPlayer
                         _currentMediaDurationMs = resolvedDurationMs;
                         _currentStreamer = !string.IsNullOrEmpty(uploader) ? uploader : title;
                         _currentMediaTitle = title;
+                        _currentCaptionTrack = captionTrack;
 
                         PrintVerboseFormat("[Media Player] Now playing: {0}{1}{2}\r\nUse \"/media video\" to toggle the video feed.\r\nUse \"/media stop\" to stop.",
                             title,
@@ -2715,6 +2722,7 @@ namespace XivMediaPlayer
             InvalidateSabrSeekCache();
             _currentStreamer = "";
             _currentMediaTitle = "";
+            _currentCaptionTrack = null;
             _mediaLoadingMessage = "";
             _playbackHasRenderedFrames = false;
             ResetPlaybackEnsureState();
@@ -6075,6 +6083,23 @@ namespace XivMediaPlayer
             _watchPartyWindow.Toggle();
         }
 
+        /// <summary>yt-dlp caption lists → the lyrics code's own type (fork: NhaUwU).</summary>
+        private static IReadOnlyDictionary<string, IReadOnlyList<XivMediaPlayer.Lyrics.CaptionFormat>>? ToCaptionFormats(
+            Dictionary<string, List<MediaPlayerCore.YtDlp.YtDlpSubtitleFormat>>? lists)
+        {
+            if (lists == null) return null;
+            var result = new Dictionary<string, IReadOnlyList<XivMediaPlayer.Lyrics.CaptionFormat>>();
+            foreach (var kv in lists)
+            {
+                if (kv.Value == null) continue;
+                result[kv.Key] = kv.Value
+                    .Where(f => f != null && !string.IsNullOrEmpty(f.Url))
+                    .Select(f => new XivMediaPlayer.Lyrics.CaptionFormat(f.Ext ?? string.Empty, f.Url!, f.Name ?? string.Empty))
+                    .ToList();
+            }
+            return result;
+        }
+
         /// <summary>Turns the lyrics subtitle box on/off (fork: NhaUwU).</summary>
         public void ToggleLyrics()
         {
@@ -7098,7 +7123,6 @@ namespace XivMediaPlayer
             _depthCapture?.Dispose();
             _depthPreviewWindow?.Dispose();
             _lyricsWindow?.Dispose();
-            _fullLyricsWindow?.Dispose();
             ServerClient?.Dispose();
             _mediaManager?.Dispose();
             _ytDlpManager?.Dispose();

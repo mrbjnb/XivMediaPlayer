@@ -185,8 +185,15 @@ namespace XivMediaPlayer
         /// <summary>Opacity of the dark box behind the text (0 = no box, outline only).</summary>
         public float LyricsBackgroundOpacity { get; set; } = 0.45f;
 
-        /// <summary>Per-video timing shift in milliseconds (positive = lyrics later), keyed by the video URL.</summary>
-        public Dictionary<string, int> LyricsOffsetsMs { get; set; } = new Dictionary<string, int>();
+        /// <summary>Lyrics source chosen on the lyrics box (XivMediaPlayer.Lyrics.LyricsSourceKind): 0 Auto, 1 Unison,
+        /// 2 YouTube captions, 3 YouTube Music lyrics, 4 LRCLib. Remembered.</summary>
+        public int LyricsSource { get; set; } = 0;
+
+        /// <summary>Lyrics box view: false = One line (synced), true = Full lyrics. Remembered.</summary>
+        public bool LyricsFullView { get; set; } = false;
+
+        /// <summary>Key id sent to Unison (made once, like Better Lyrics' own key). Empty = make one on first use.</summary>
+        public string LyricsUnisonKeyId { get; set; } = string.Empty;
 
         public bool EnableWanderersCampfireFix { get; set; } = false;
 

@@ -49,6 +49,14 @@ namespace MediaPlayerCore.YtDlp
         [JsonProperty("http_headers")]
         public Dictionary<string, string>? HttpHeaders { get; set; }
 
+        /// <summary>Uploaded caption tracks by language (fork: NhaUwU, used for lyrics). Only in --dump-json metadata.</summary>
+        [JsonProperty("subtitles")]
+        public Dictionary<string, List<YtDlpSubtitleFormat>>? Subtitles { get; set; }
+
+        /// <summary>Auto-generated caption tracks by language; "&lt;lang&gt;-orig" = the video's own language (fork: NhaUwU).</summary>
+        [JsonProperty("automatic_captions")]
+        public Dictionary<string, List<YtDlpSubtitleFormat>>? AutomaticCaptions { get; set; }
+
         [JsonProperty("ext")]
         public string? Extension { get; set; }
 
@@ -60,6 +68,19 @@ namespace MediaPlayerCore.YtDlp
             IsLive == true
             || string.Equals(LiveStatus, "is_live", StringComparison.OrdinalIgnoreCase)
             || string.Equals(LiveStatus, "is_upcoming", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>One caption file in yt-dlp's "subtitles" / "automatic_captions" lists (fork: NhaUwU).</summary>
+    public class YtDlpSubtitleFormat
+    {
+        [JsonProperty("ext")]
+        public string? Ext { get; set; }
+
+        [JsonProperty("url")]
+        public string? Url { get; set; }
+
+        [JsonProperty("name")]
+        public string? Name { get; set; }
     }
 
     /// <summary>

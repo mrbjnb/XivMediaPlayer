@@ -30,6 +30,10 @@ namespace XivMediaPlayer.Lyrics
         private static readonly Regex WordTag = new(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>", RegexOptions.Compiled);
         private static readonly Regex OffsetTag = new(@"^\[offset:\s*([+-]?\d+)\s*\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex Spaces = new(@"\s{2,}", RegexOptions.Compiled);
+        // Background vocals at the end of a line, "[bg: …]" (as in @braccato/parsers): kept as plain text.
+        private static readonly Regex BackgroundTag = new(@"\[bg:(.*)\]\s*$", RegexOptions.Compiled);
+        // A line that is only music notes is an instrumental gap (@braccato/parsers).
+        private static readonly Regex OnlyNotes = new(@"^[\s♪♫♬♩]*$", RegexOptions.Compiled);
 
         /// <summary>Untimed lyrics: one line per row, StartMs = -1. Blank rows are kept (verse breaks).</summary>
         public static List<LyricLine> ParsePlain(string? text)
@@ -77,7 +81,9 @@ namespace XivMediaPlayer.Lyrics
                 if (times.Count == 0) continue; // metadata such as [ar:...] or plain text
 
                 string text = WordTag.Replace(line.Substring(pos), string.Empty);
+                text = BackgroundTag.Replace(text, m => " " + m.Groups[1].Value);
                 text = Spaces.Replace(text, " ").Trim();
+                if (OnlyNotes.IsMatch(text.Replace("🎵", string.Empty).Replace("🎶", string.Empty))) text = string.Empty;
 
                 foreach (long t in times)
                 {
