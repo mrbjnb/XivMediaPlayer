@@ -67,6 +67,11 @@ namespace XivMediaPlayer.Windows
                     }
                     ImGui.EndTabItem();
                 }
+                if (ImGui.BeginTabItem(Localize("Lyrics")))
+                {
+                    DrawLyricsTab();
+                    ImGui.EndTabItem();
+                }
                 if (ImGui.BeginTabItem(Localize("Advanced")))
                 {
                     DrawAdvancedTab();
@@ -448,6 +453,116 @@ namespace XivMediaPlayer.Windows
             {
                 _plugin.RetryYouTubeSetup();
             }
+        }
+
+        // Lyrics subtitles (fork: NhaUwU). Translation targets are Latin-script languages only,
+        // because the lyrics font only loads Latin + Vietnamese letters.
+        private static readonly string[] LyricsLanguageCodes = { "en", "vi", "fr", "de", "es", "pt", "it", "id" };
+        private static readonly string[] LyricsLanguageNames = { "English", "Vietnamese", "Français", "Deutsch", "Español", "Português", "Italiano", "Bahasa Indonesia" };
+
+        private void DrawLyricsTab()
+        {
+            var cfg = _plugin.Config;
+
+            bool enabled = cfg.LyricsEnabled;
+            if (ImGui.Checkbox(Localize("Show lyrics subtitles"), ref enabled))
+            {
+                cfg.LyricsEnabled = enabled;
+                cfg.Save();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("Shows the current lyric line (and its translation) in a box while a video plays. Same as the Lyrics button on the video window or /media lyrics."));
+            }
+
+            bool locked = cfg.LyricsLocked;
+            if (ImGui.Checkbox(Localize("Lock the box (click-through)"), ref locked))
+            {
+                cfg.LyricsLocked = locked;
+                cfg.Save();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("Locked: the box can't be moved or resized and mouse clicks go through it. Unlock it to move it again."));
+            }
+
+            if (ImGui.Button(Localize("Show the box now to move it")))
+            {
+                if (!cfg.LyricsEnabled)
+                {
+                    cfg.LyricsEnabled = true;
+                    cfg.Save();
+                }
+                _plugin.LyricsWindow.ShowPreview(30);
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("Shows the box for 30 seconds (unlocked) even when nothing is playing."));
+            }
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.TextUnformatted(Localize("Look"));
+
+            int fontSize = cfg.LyricsFontSizePx;
+            if (ImGui.SliderInt(Localize("Font size (px)"), ref fontSize, 12, 96))
+            {
+                cfg.LyricsFontSizePx = fontSize;
+                cfg.Save();
+            }
+
+            float transScale = cfg.LyricsTranslationScale * 100f;
+            if (ImGui.SliderFloat(Localize("Translation size (%)"), ref transScale, 40f, 120f, "%.0f"))
+            {
+                cfg.LyricsTranslationScale = transScale / 100f;
+                cfg.Save();
+            }
+
+            Vector4 textColor = cfg.LyricsTextColor;
+            if (ImGui.ColorEdit4(Localize("Lyrics color"), ref textColor, ImGuiColorEditFlags.NoInputs))
+            {
+                cfg.LyricsTextColor = textColor;
+                cfg.Save();
+            }
+
+            Vector4 transColor = cfg.LyricsTranslationColor;
+            if (ImGui.ColorEdit4(Localize("Translation color"), ref transColor, ImGuiColorEditFlags.NoInputs))
+            {
+                cfg.LyricsTranslationColor = transColor;
+                cfg.Save();
+            }
+
+            float bgOpacity = cfg.LyricsBackgroundOpacity;
+            if (ImGui.SliderFloat(Localize("Background box opacity"), ref bgOpacity, 0f, 1f, "%.2f"))
+            {
+                cfg.LyricsBackgroundOpacity = bgOpacity;
+                cfg.Save();
+            }
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.TextUnformatted(Localize("Translation"));
+
+            bool showTranslation = cfg.LyricsShowTranslation;
+            if (ImGui.Checkbox(Localize("Show translation under each line"), ref showTranslation))
+            {
+                cfg.LyricsShowTranslation = showTranslation;
+                cfg.Save();
+            }
+
+            int langIndex = Array.IndexOf(LyricsLanguageCodes, cfg.LyricsTranslateTo);
+            if (langIndex < 0) langIndex = 0;
+            if (ImGui.Combo(Localize("Translate to"), ref langIndex, LyricsLanguageNames, LyricsLanguageNames.Length))
+            {
+                cfg.LyricsTranslateTo = LyricsLanguageCodes[langIndex];
+                cfg.Save();
+            }
+
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.PushTextWrapPos(0f);
+            ImGui.TextColored(new Vector4(0.7f, 0.7f, 0.7f, 1f), Localize("Lyrics come from LRCLib (lrclib.net), a free lyrics database; the box searches it by the video's title and length. Translation uses Google Translate's free web service, which can be slow or stop working. Hover the box to shift the timing (-0.5 s / +0.5 s) if the music video has an intro; the shift is saved per video."));
+            ImGui.PopTextWrapPos();
         }
 
         private void DrawAdvancedTab()

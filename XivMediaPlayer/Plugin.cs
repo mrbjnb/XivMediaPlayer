@@ -59,6 +59,10 @@ namespace XivMediaPlayer
         internal ScreenSettingsWindow ScreenSettingsWindow => _screenSettingsWindow;
         private readonly WatchPartyWindow _watchPartyWindow;
         internal WatchPartyWindow WatchPartyWindow => _watchPartyWindow;
+        private readonly LyricsWindow _lyricsWindow;
+        internal LyricsWindow LyricsWindow => _lyricsWindow;
+        internal string CurrentMediaTitle => _currentMediaTitle;
+        internal bool IsCurrentStreamLive => _lastStreamIsLive;
         public ITextureProvider TextureProvider => _textureProvider;
         private WorldVideoRenderer _worldRenderer;
         internal WorldVideoRenderer WorldRenderer => _worldRenderer;
@@ -483,6 +487,7 @@ namespace XivMediaPlayer
                 Translate(" /media play <url> — Play a media URL\n") +
                 Translate(" /media stop — Stop current stream\n") +
                 Translate(" /media video — Toggle video window\n") +
+                Translate(" /media lyrics — Show/hide lyrics subtitles\n") +
                 Translate(" /media emulate <ip> <session> — Connect to emulation server");
         }
 
@@ -494,6 +499,7 @@ namespace XivMediaPlayer
                 Translate(" /media play <url> — Play a media URL\n") +
                 Translate(" /media stop — Stop current stream\n") +
                 Translate(" /media video — Toggle video window\n") +
+                Translate(" /media lyrics — Show/hide lyrics subtitles\n") +
                 Translate(" /media emulate <ip> <session> — Connect to emulation server\n") +
                 Translate(" /media screen [place|move|rotate|scale|reset|save] — 3D screen\n") +
                 Translate(" /media ytdlp-update — Update yt-dlp\n") +
@@ -827,6 +833,7 @@ namespace XivMediaPlayer
             _depthPreviewWindow.Config = _config;
 
             _watchPartyWindow = new WatchPartyWindow(this);
+            _lyricsWindow = new LyricsWindow(this, _pluginInterface, _pluginLog);
 
             // Initialize command manager for dependency updates
             var updateCommandManager = new CommandManager(commandManager, _pluginLog, depUpdateManager);
@@ -836,6 +843,7 @@ namespace XivMediaPlayer
             _windowSystem.AddWindow(_screenSettingsWindow);
             _windowSystem.AddWindow(_depthPreviewWindow);
             _windowSystem.AddWindow(_watchPartyWindow);
+            _windowSystem.AddWindow(_lyricsWindow);
 
             // Register draw + config UI
             _pluginInterface.UiBuilder.Draw += OnDraw;
@@ -1500,6 +1508,13 @@ namespace XivMediaPlayer
 
                 case "video":
                     _videoWindow.IsOpen = !_videoWindow.IsOpen;
+                    break;
+
+                case "lyrics":
+                    ToggleLyrics();
+                    PrintChat(_config.LyricsEnabled
+                        ? "[Media Player] Lyrics subtitles on."
+                        : "[Media Player] Lyrics subtitles off.");
                     break;
 
                 case "emulate":
@@ -6056,6 +6071,18 @@ namespace XivMediaPlayer
             _watchPartyWindow.Toggle();
         }
 
+        /// <summary>Turns the lyrics subtitle box on/off (fork: NhaUwU).</summary>
+        public void ToggleLyrics()
+        {
+            _config.LyricsEnabled = !_config.LyricsEnabled;
+            _config.Save();
+        }
+
+        public void OpenSettingsWindow()
+        {
+            _settingsWindow.IsOpen = true;
+        }
+
         public void ToggleConfigUi()
         {
             _settingsWindow.Toggle();
@@ -7066,6 +7093,7 @@ namespace XivMediaPlayer
             _worldRenderer?.Dispose();
             _depthCapture?.Dispose();
             _depthPreviewWindow?.Dispose();
+            _lyricsWindow?.Dispose();
             ServerClient?.Dispose();
             _mediaManager?.Dispose();
             _ytDlpManager?.Dispose();

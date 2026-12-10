@@ -137,6 +137,35 @@ namespace XivMediaPlayer
         /// <summary>Debug: write the per-second drawing log (draw-diag-*.log in the plugin config folder). Off by default.</summary>
         public bool DrawDebugLogEnabled { get; set; } = false;
 
+        // ---- Lyrics subtitles (fork: NhaUwU) ----
+
+        /// <summary>Show the lyrics subtitle box while a video plays.</summary>
+        public bool LyricsEnabled { get; set; } = false;
+
+        /// <summary>Locked = the box can't be moved/resized and clicks go through it.</summary>
+        public bool LyricsLocked { get; set; } = false;
+
+        /// <summary>Lyric line height in pixels (before Dalamud's global font scale).</summary>
+        public int LyricsFontSizePx { get; set; } = 30;
+
+        /// <summary>Translation line size as a share of the lyric size.</summary>
+        public float LyricsTranslationScale { get; set; } = 0.75f;
+
+        public bool LyricsShowTranslation { get; set; } = true;
+
+        /// <summary>Google Translate language code for the translation line (Latin-script languages only: the box font only has Latin/Vietnamese letters).</summary>
+        public string LyricsTranslateTo { get; set; } = "en";
+
+        public System.Numerics.Vector4 LyricsTextColor { get; set; } = new System.Numerics.Vector4(1f, 1f, 1f, 1f);
+
+        public System.Numerics.Vector4 LyricsTranslationColor { get; set; } = new System.Numerics.Vector4(1f, 0.85f, 0.45f, 1f);
+
+        /// <summary>Opacity of the dark box behind the text (0 = no box, outline only).</summary>
+        public float LyricsBackgroundOpacity { get; set; } = 0.45f;
+
+        /// <summary>Per-video timing shift in milliseconds (positive = lyrics later), keyed by the video URL.</summary>
+        public Dictionary<string, int> LyricsOffsetsMs { get; set; } = new Dictionary<string, int>();
+
         public bool EnableWanderersCampfireFix { get; set; } = false;
 
         public bool EnableUiCulling { get; set; } = true;

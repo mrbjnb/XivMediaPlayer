@@ -435,6 +435,16 @@ namespace XivMediaPlayer.Windows {
           if (!_plugin.CanControlCurrentTvPlayback()) {
             ImGui.EndDisabled();
           }
+
+          // Lyrics subtitles (fork: NhaUwU). Only changes this player's own view, so never disabled.
+          ImGui.SameLine();
+          bool lyricsOn = _plugin.Config.LyricsEnabled;
+          if (lyricsOn) ImGui.PushStyleColor(ImGuiCol.Button, new System.Numerics.Vector4(0.2f, 0.6f, 0.9f, 1f));
+          if (ImGui.Button(L("Lyrics"), new Vector2(56, btnH))) {
+            _plugin.ToggleLyrics();
+          }
+          if (lyricsOn) ImGui.PopStyleColor();
+          if (ImGui.IsItemHovered()) ImGui.SetTooltip(lyricsOn ? L("Lyrics subtitles: ON") : L("Lyrics subtitles: OFF"));
         }
 
         //  Volume Slider 
