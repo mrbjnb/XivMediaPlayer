@@ -65,6 +65,28 @@ jobs:
           popd
         shell: bash
 
+      # Release notes (fork: NhaUwU): the "## <version>" section of CHANGELOG.md → release text only
+      # (repo.json has one Changelog field, meant for the stable version, so a testing build leaves it alone).
+      - name: Read release notes from CHANGELOG.md
+        run: |
+          $ver = '${{ github.ref_name }}' -replace 'testing_',''
+          $buf = @()
+          if (Test-Path ./CHANGELOG.md) {
+            $in = $false
+            foreach ($l in (Get-Content ./CHANGELOG.md -Encoding UTF8)) {
+              if ($l -match '^##\s+v?(\S+)') {
+                if ($in) { break }
+                if ($matches[1] -eq $ver) { $in = $true }
+                continue
+              }
+              if ($in) { $buf += $l }
+            }
+          }
+          $notes = ($buf -join "`n").Trim()
+          Set-Content -Path ./changelog_section.md -Value $notes -Encoding UTF8
+          $body = if ($notes.Length -gt 0) { $notes + "`n`n" + '⚠️ **Testing build** — opt-in via Dalamud settings (/xlsettings → Experimental → Get plugin testing builds). Do not install manually.' } else { '⚠️ **Testing build** — opt-in via Dalamud settings (/xlsettings → Experimental → Get plugin testing builds). Do not install manually.' }
+          Set-Content -Path ./release_body.md -Value $body -Encoding UTF8
+
       - name: Create Release
         uses: ncipollo/release-action@v1.12.0
         with:
@@ -72,7 +94,7 @@ jobs:
           artifacts: "./XivMediaPlayer/bin/x64/*.zip"
           tag: ${{ github.ref_name }}
           prerelease: true
-          body: "⚠️ **Testing build** — opt-in via Dalamud settings (/xlsettings → Experimental → Get plugin testing builds). Do not install manually."
+          bodyFile: ./release_body.md
           omitBodyDuringUpdate: true
           allowUpdates: true
           replacesArtifacts: true
