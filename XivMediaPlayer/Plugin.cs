@@ -62,8 +62,13 @@ namespace XivMediaPlayer
         private readonly LyricsWindow _lyricsWindow;
         internal LyricsWindow LyricsWindow => _lyricsWindow;
         internal string CurrentMediaTitle => _currentMediaTitle;
-        /// <summary>Uploaded caption track in the song's language, for lyrics (fork: NhaUwU). Null = none / not looked up.</summary>
-        internal XivMediaPlayer.Lyrics.CaptionTrack? CurrentCaptionTrack => _currentCaptionTrack;
+        /// <summary>Caption lists of the playing video from yt-dlp (fork: NhaUwU): uploaded + auto-generated. Null = none / not looked up.</summary>
+        internal CaptionLists? CurrentCaptions => _currentCaptions;
+
+        /// <summary>yt-dlp's "subtitles" (uploaded) and "automatic_captions" lists, in the subtitle box's own type.</summary>
+        internal sealed record CaptionLists(
+            IReadOnlyDictionary<string, IReadOnlyList<XivMediaPlayer.Lyrics.CaptionFormat>>? Uploaded,
+            IReadOnlyDictionary<string, IReadOnlyList<XivMediaPlayer.Lyrics.CaptionFormat>>? Automatic);
         internal bool IsCurrentStreamLive => _lastStreamIsLive;
         public ITextureProvider TextureProvider => _textureProvider;
         private WorldVideoRenderer _worldRenderer;
@@ -163,7 +168,7 @@ namespace XivMediaPlayer
         private double? _currentMediaDurationMs;
         private string _currentStreamer = "";
         private string _currentMediaTitle = "";
-        private XivMediaPlayer.Lyrics.CaptionTrack? _currentCaptionTrack;
+        private CaptionLists? _currentCaptions;
         private bool _streamWasPlaying;
         private bool _disposed;
         private bool _bgmWasMutedByUs;
@@ -490,7 +495,7 @@ namespace XivMediaPlayer
                 Translate(" /media play <url> — Play a media URL\n") +
                 Translate(" /media stop — Stop current stream\n") +
                 Translate(" /media video — Toggle video window\n") +
-                Translate(" /media lyrics — Show/hide lyrics subtitles\n") +
+                Translate(" /media subtitles — Show/hide subtitles\n") +
                 Translate(" /media emulate <ip> <session> — Connect to emulation server");
         }
 
@@ -502,7 +507,7 @@ namespace XivMediaPlayer
                 Translate(" /media play <url> — Play a media URL\n") +
                 Translate(" /media stop — Stop current stream\n") +
                 Translate(" /media video — Toggle video window\n") +
-                Translate(" /media lyrics — Show/hide lyrics subtitles\n") +
+                Translate(" /media subtitles — Show/hide subtitles\n") +
                 Translate(" /media emulate <ip> <session> — Connect to emulation server\n") +
                 Translate(" /media screen [place|move|rotate|scale|reset|save] — 3D screen\n") +
                 Translate(" /media ytdlp-update — Update yt-dlp\n") +
@@ -1513,11 +1518,12 @@ namespace XivMediaPlayer
                     _videoWindow.IsOpen = !_videoWindow.IsOpen;
                     break;
 
-                case "lyrics":
+                case "subtitles":
+                case "lyrics": // old name, still works
                     ToggleLyrics();
                     PrintChat(_config.LyricsEnabled
-                        ? "[Media Player] Lyrics subtitles on."
-                        : "[Media Player] Lyrics subtitles off.");
+                        ? "[Media Player] Subtitles on."
+                        : "[Media Player] Subtitles off.");
                     break;
 
                 case "emulate":
@@ -1629,7 +1635,7 @@ namespace XivMediaPlayer
 
                     _lastStreamURL = normalizedUrl;
                     _currentStreamer = "Emulation";
-                    _currentCaptionTrack = null;
+                    _currentCaptions = null;
                     _streamURLs = new string[] { normalizedUrl };
                     _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
 
@@ -1669,7 +1675,7 @@ namespace XivMediaPlayer
                 _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, startTimeMs, httpHeaders);
                 _lastStreamURL = url;
                 _currentStreamer = "Stream";
-                _currentCaptionTrack = null;
+                _currentCaptions = null;
                 PrintVerbose(@"[Media Player] Playing stream!" +
                   "\r\nUse \"/media video\" to toggle the video feed." +
                   "\r\nUse \"/media stop\" to stop the stream.");
@@ -2302,7 +2308,7 @@ namespace XivMediaPlayer
                         _currentMediaDurationMs = null;
                         _currentStreamer = "Direct Stream";
                         _currentMediaTitle = "Direct Stream";
-                        _currentCaptionTrack = null;
+                        _currentCaptions = null;
 
                         PrintVerbose("[Media Player] Playing direct stream!\r\nUse \"/media video\" to toggle the video feed.\r\nUse \"/media stop\" to stop.");
 
@@ -2496,10 +2502,9 @@ namespace XivMediaPlayer
                     string title = metadata?.Title;
                     if (string.IsNullOrWhiteSpace(title) || title == "Unknown") title = url;
                     string uploader = metadata?.Uploader ?? "";
-                    // Lyrics (fork: NhaUwU): uploaded caption track in the song's language. Only the normal
-                    // --dump-json metadata has the caption lists; SABR's light metadata doesn't (on purpose).
-                    var captionTrack = XivMediaPlayer.Lyrics.YouTubeCaptions.PickTrack(
-                        ToCaptionFormats(metadata?.Subtitles), ToCaptionFormats(metadata?.AutomaticCaptions));
+                    // Subtitle box (fork: NhaUwU): the video's caption lists. Only the normal --dump-json metadata
+                    // has them; SABR's light metadata doesn't (on purpose).
+                    var captionLists = new CaptionLists(ToCaptionFormats(metadata?.Subtitles), ToCaptionFormats(metadata?.AutomaticCaptions));
 
                     // Twitch streams often don't explicitly return is_live=true, but they lack a duration!
                     // Also explicitly check if it's a twitch channel URL (not a video)
@@ -2569,7 +2574,7 @@ namespace XivMediaPlayer
                         _currentMediaDurationMs = resolvedDurationMs;
                         _currentStreamer = !string.IsNullOrEmpty(uploader) ? uploader : title;
                         _currentMediaTitle = title;
-                        _currentCaptionTrack = captionTrack;
+                        _currentCaptions = captionLists;
 
                         PrintVerboseFormat("[Media Player] Now playing: {0}{1}{2}\r\nUse \"/media video\" to toggle the video feed.\r\nUse \"/media stop\" to stop.",
                             title,
@@ -2722,7 +2727,7 @@ namespace XivMediaPlayer
             InvalidateSabrSeekCache();
             _currentStreamer = "";
             _currentMediaTitle = "";
-            _currentCaptionTrack = null;
+            _currentCaptions = null;
             _mediaLoadingMessage = "";
             _playbackHasRenderedFrames = false;
             ResetPlaybackEnsureState();

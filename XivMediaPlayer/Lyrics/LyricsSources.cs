@@ -43,12 +43,15 @@ namespace XivMediaPlayer.Lyrics
 
     internal static class LyricsSources
     {
-        /// <summary>Order Auto tries the sources in: Better Lyrics first (15:32), then the other timed sources (14:45).</summary>
+        /// <summary>
+        /// Order Auto tries the lyrics sources in (YouTube Music links only): Better Lyrics first (15:32), then Unison,
+        /// YouTube Music's own lyrics, LRCLib. YouTube captions are not a lyrics source any more: they have their own
+        /// dropdown on normal YouTube links (16:12–16:21).
+        /// </summary>
         public static readonly LyricsSourceKind[] AutoOrder =
         {
             LyricsSourceKind.BetterLyrics,
             LyricsSourceKind.Unison,
-            LyricsSourceKind.YouTubeCaptions,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
         };
@@ -56,19 +59,24 @@ namespace XivMediaPlayer.Lyrics
         /// <summary>Labels, indexed by <see cref="LyricsSourceKind"/>.</summary>
         public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics" };
 
-        /// <summary>Order of the Source dropdown: Auto, then the same order Auto tries.</summary>
+        /// <summary>Order of the Source dropdown (YouTube Music links): Auto, then the same order Auto tries.</summary>
         public static readonly LyricsSourceKind[] DropdownOrder =
         {
             LyricsSourceKind.Auto,
             LyricsSourceKind.BetterLyrics,
             LyricsSourceKind.Unison,
-            LyricsSourceKind.YouTubeCaptions,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
         };
 
+        /// <summary>Saved choice → source; YouTube captions (no longer a lyrics source) and unknown values → Auto.</summary>
         public static LyricsSourceKind FromConfig(int value) =>
-            value >= 0 && value < Names.Length ? (LyricsSourceKind)value : LyricsSourceKind.Auto;
+            value >= 0 && value < Names.Length && value != (int)LyricsSourceKind.YouTubeCaptions ? (LyricsSourceKind)value : LyricsSourceKind.Auto;
+
+        /// <summary>True for music.youtube.com links: those get the lyrics box, every other link the subtitle box.</summary>
+        public static bool IsYouTubeMusicLink(string? url) =>
+            !string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? uri)
+            && uri.Host.Equals("music.youtube.com", StringComparison.OrdinalIgnoreCase);
 
         public static string Name(LyricsSourceKind kind) => Names[(int)kind];
 
