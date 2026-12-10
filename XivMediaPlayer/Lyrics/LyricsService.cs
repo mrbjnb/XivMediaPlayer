@@ -50,8 +50,8 @@ namespace XivMediaPlayer.Lyrics
         public LyricsSourceKind UsedSource { get; init; } = LyricsSourceKind.Auto;
         /// <summary>"Artist – Song" when the source knows it; empty = show the video title.</summary>
         public string Title { get; init; } = string.Empty;
-        /// <summary>Credit shown on the right of the status line (YouTube Music: "Source: LyricFind").</summary>
-        public string Credit { get; init; } = string.Empty;
+        /// <summary>Credit shown on the right of the hover row (see <see cref="SourceLyrics.Credits"/>).</summary>
+        public IReadOnlyList<CreditPart> Credits { get; init; } = Array.Empty<CreditPart>();
         /// <summary>False = text only: One line view shows "Cannot find proper sync for this video".</summary>
         public bool IsTimed { get; init; } = true;
         public string? TranslationLanguage { get; init; }
@@ -60,8 +60,8 @@ namespace XivMediaPlayer.Lyrics
     }
 
     /// <summary>
-    /// Finds lyrics for the playing video from the chosen source (Auto = first source that has them,
-    /// timed sources first: Unison → YouTube captions → YouTube Music lyrics → LRCLib) and translates them.
+    /// Finds lyrics for the playing video from the chosen source (Auto = first source with timed lyrics in the
+    /// order Better Lyrics → Unison → YouTube captions → YouTube Music lyrics → LRCLib, else the first with any) and translates them.
     /// Results of each source are kept for the playing video, so switching the Source dropdown back and
     /// forth doesn't ask again. Call <see cref="Update"/> every frame; work runs on background tasks.
     /// </summary>
@@ -90,7 +90,7 @@ namespace XivMediaPlayer.Lyrics
 
         public TrackLyrics Current => _current;
 
-        public void Update(TrackInfo track, LyricsSourceKind source, string unisonKeyId,
+        public void Update(TrackInfo track, LyricsSourceKind source,
             bool wantTranslation, string targetLanguage, TranslationSettings translation)
         {
             bool trackChanged = track.Key != _requestedKey;
@@ -129,7 +129,7 @@ namespace XivMediaPlayer.Lyrics
                     _trackCts ??= new CancellationTokenSource();
                     CancellationToken ct = _trackCts.Token;
                     _current = new TrackLyrics(track.Key, LyricsStatus.Searching, "Searching lyrics…");
-                    _ = Task.Run(() => ResolveAsync(track, source, unisonKeyId, generation, ct));
+                    _ = Task.Run(() => ResolveAsync(track, source, generation, ct));
                 }
                 return;
             }
@@ -153,7 +153,7 @@ namespace XivMediaPlayer.Lyrics
         /// <summary>Search again for the current track (the "Retry" button).</summary>
         public void Reload() => _reloadRequested = true;
 
-        private async Task ResolveAsync(TrackInfo track, LyricsSourceKind selection, string unisonKeyId, int generation, CancellationToken ct)
+        private async Task ResolveAsync(TrackInfo track, LyricsSourceKind selection, int generation, CancellationToken ct)
         {
             try
             {
@@ -168,7 +168,7 @@ namespace XivMediaPlayer.Lyrics
                     SourceLyrics? result;
                     try
                     {
-                        result = await GetSource(kind, track, unisonKeyId, ct).ConfigureAwait(false);
+                        result = await GetSource(kind, track, ct).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
                     {
@@ -204,7 +204,7 @@ namespace XivMediaPlayer.Lyrics
                     Lines = chosen.Lines,
                     UsedSource = chosen.Source,
                     Title = chosen.Title,
-                    Credit = chosen.Credit,
+                    Credits = chosen.Credits,
                     IsTimed = chosen.IsTimed,
                 });
             }
@@ -219,27 +219,30 @@ namespace XivMediaPlayer.Lyrics
         }
 
         /// <summary>One request per source per video: later calls get the same task (and its result or error).</summary>
-        private Task<SourceLyrics?> GetSource(LyricsSourceKind kind, TrackInfo track, string unisonKeyId, CancellationToken ct)
+        private Task<SourceLyrics?> GetSource(LyricsSourceKind kind, TrackInfo track, CancellationToken ct)
         {
             lock (_lock)
             {
                 if (!_sourceTasks.TryGetValue(kind, out Task<SourceLyrics?>? task))
                 {
-                    task = FetchAsync(kind, track, unisonKeyId, ct);
+                    task = FetchAsync(kind, track, ct);
                     _sourceTasks[kind] = task;
                 }
                 return task;
             }
         }
 
-        private async Task<SourceLyrics?> FetchAsync(LyricsSourceKind kind, TrackInfo track, string unisonKeyId, CancellationToken ct)
+        private async Task<SourceLyrics?> FetchAsync(LyricsSourceKind kind, TrackInfo track, CancellationToken ct)
         {
             await Task.Yield();
             switch (kind)
             {
+                case LyricsSourceKind.BetterLyrics:
+                    if (track.VideoId == null) return null;
+                    return await BetterLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
                 case LyricsSourceKind.Unison:
-                    if (track.VideoId == null || unisonKeyId.Length == 0) return null;
-                    return await UnisonClient.GetAsync(track.VideoId, unisonKeyId, ct).ConfigureAwait(false);
+                    if (track.VideoId == null) return null;
+                    return await UnisonClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
                 case LyricsSourceKind.YouTubeCaptions:
                     if (track.Caption == null) return null;
                     return await YouTubeCaptions.GetAsync(track.Caption, ct).ConfigureAwait(false);
@@ -324,7 +327,7 @@ namespace XivMediaPlayer.Lyrics
                 Lines = f.Lines,
                 UsedSource = f.UsedSource,
                 Title = f.Title,
-                Credit = f.Credit,
+                Credits = f.Credits,
                 IsTimed = f.IsTimed,
                 TranslationLanguage = lang,
                 Translations = translations,

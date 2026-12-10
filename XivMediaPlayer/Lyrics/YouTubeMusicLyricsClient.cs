@@ -26,11 +26,68 @@ namespace XivMediaPlayer.Lyrics
 
         public static async Task<SourceLyrics?> GetAsync(string videoId, CancellationToken ct)
         {
-            JsonNode? next = await PostAsync("next", new JsonObject { ["videoId"] = videoId, ["isAudioOnly"] = true }, ct).ConfigureAwait(false);
+            JsonNode? next = await GetNextAsync(videoId, ct).ConfigureAwait(false);
             string? browseId = FindLyricsBrowseId(next);
             if (browseId == null) return null;
             JsonNode? browse = await PostAsync("browse", new JsonObject { ["browseId"] = browseId }, ct).ConfigureAwait(false);
             return ParseBrowse(browse);
+        }
+
+        // The "next" reply of the last video, shared by Better Lyrics (song info) and the lyrics tab lookup.
+        private static readonly object NextLock = new();
+        private static string _nextVideoId = string.Empty;
+        private static Task<JsonNode?>? _nextTask;
+
+        /// <summary>YouTube Music's "next" reply for this video (asked once per video, failures are not kept).</summary>
+        public static Task<JsonNode?> GetNextAsync(string videoId, CancellationToken ct)
+        {
+            lock (NextLock)
+            {
+                if (_nextTask != null && _nextVideoId == videoId && !_nextTask.IsFaulted && !_nextTask.IsCanceled) return _nextTask;
+                _nextVideoId = videoId;
+                _nextTask = PostAsync("next", new JsonObject { ["videoId"] = videoId, ["isAudioOnly"] = true }, ct);
+                return _nextTask;
+            }
+        }
+
+        /// <summary>Song name, artist(s), album and length (s) YouTube Music shows for a video.</summary>
+        internal sealed record SongInfo(string Song, string Artist, string Album, int DurationSeconds);
+
+        /// <summary>
+        /// From the "next" reply: the queue entry of this video (playlistPanelVideoRenderer). Artists = byline runs
+        /// that link to an artist page, album = the run that links to an album page (as ytmusicapi reads them);
+        /// no artist link (some MVs) → the first byline run. Tested 2026-12-10 15:31 (tools/betterlyrics_api_test.py).
+        /// </summary>
+        public static SongInfo? ParseSongInfo(JsonNode? next, string videoId)
+        {
+            foreach (JsonNode r in Find(next, "playlistPanelVideoRenderer"))
+            {
+                if (r["videoId"]?.GetValue<string>() != videoId) continue;
+                string title = Runs(r["title"]);
+                var artists = new List<string>();
+                string album = string.Empty;
+                JsonArray? byline = r["longBylineText"]?["runs"] as JsonArray;
+                if (byline != null)
+                {
+                    foreach (JsonNode? run in byline)
+                    {
+                        string? page = run?["navigationEndpoint"]?["browseEndpoint"]?["browseEndpointContextSupportedConfigs"]
+                            ?["browseEndpointContextMusicConfig"]?["pageType"]?.GetValue<string>();
+                        string text = run?["text"]?.GetValue<string>() ?? string.Empty;
+                        if (page == "MUSIC_PAGE_TYPE_ARTIST") artists.Add(text);
+                        else if (page == "MUSIC_PAGE_TYPE_ALBUM") album = text;
+                    }
+                    if (artists.Count == 0 && byline.Count > 0) artists.Add(byline[0]?["text"]?.GetValue<string>() ?? string.Empty);
+                }
+                string length = Runs(r["lengthText"]);
+                int seconds = 0;
+                foreach (string part in length.Split(':', StringSplitOptions.RemoveEmptyEntries))
+                    seconds = (seconds * 60) + (int.TryParse(part, out int v) ? v : 0);
+                string artist = string.Join(", ", artists).Trim();
+                if (title.Trim().Length == 0 || artist.Length == 0 || seconds <= 0) return null;
+                return new SongInfo(title.Trim(), artist, album.Trim(), seconds);
+            }
+            return null;
         }
 
         private static async Task<JsonNode?> PostAsync(string endpoint, JsonObject body, CancellationToken ct)
@@ -72,7 +129,10 @@ namespace XivMediaPlayer.Lyrics
             string footer = Runs(shelf["footer"]).Trim();
             List<LyricLine> lines = LrcParser.ParsePlain(text);
             if (lines.Count == 0) return null;
-            return new SourceLyrics(LyricsSourceKind.YouTubeMusic, lines, false) { Credit = footer };
+            return new SourceLyrics(LyricsSourceKind.YouTubeMusic, lines, false)
+            {
+                Credits = footer.Length > 0 ? new[] { new CreditPart(footer) } : Array.Empty<CreditPart>(),
+            };
         }
 
         private static string Runs(JsonNode? node)

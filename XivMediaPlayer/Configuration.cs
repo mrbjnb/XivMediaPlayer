@@ -145,7 +145,7 @@ namespace XivMediaPlayer
         /// <summary>Locked = the box can't be moved/resized and clicks go through it.</summary>
         public bool LyricsLocked { get; set; } = false;
 
-        /// <summary>Lyric line height in pixels (before Dalamud's global font scale).</summary>
+        /// <summary>Lyric line height in pixels in the One line view (before Dalamud's global font scale).</summary>
         public int LyricsFontSizePx { get; set; } = 30;
 
         /// <summary>Translation line size as a share of the lyric size.</summary>
@@ -192,8 +192,14 @@ namespace XivMediaPlayer
         /// <summary>Lyrics box view: false = One line (synced), true = Full lyrics. Remembered.</summary>
         public bool LyricsFullView { get; set; } = false;
 
-        /// <summary>Key id sent to Unison (made once, like Better Lyrics' own key). Empty = make one on first use.</summary>
-        public string LyricsUnisonKeyId { get; set; } = string.Empty;
+        /// <summary>Lyrics font size in the Full lyrics view, px. 0 = 80% of <see cref="LyricsFontSizePx"/> (One line).</summary>
+        public int LyricsFullFontSizePx { get; set; } = 0;
+
+        /// <summary>Lyrics box size in the One line view. (0, 0) = fits two lines at the One line font size.</summary>
+        public System.Numerics.Vector2 LyricsOneLineSize { get; set; } = System.Numerics.Vector2.Zero;
+
+        /// <summary>Lyrics box size in the Full lyrics view. (0, 0) = default (560 × 620).</summary>
+        public System.Numerics.Vector2 LyricsFullSize { get; set; } = System.Numerics.Vector2.Zero;
 
         public bool EnableWanderersCampfireFix { get; set; } = false;
 
