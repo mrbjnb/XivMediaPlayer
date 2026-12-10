@@ -60,6 +60,8 @@ namespace XivMediaPlayer.Windows
         private long _lastRawTick;
 
         private bool _previewOn;
+        private bool _unisonKeyFailed;
+        private readonly IPluginLog _log;
         // The Source dropdown's list is its own popup window: keep the controls up while it is open.
         private bool _sourceComboOpen;
 
@@ -74,6 +76,7 @@ namespace XivMediaPlayer.Windows
         {
             _plugin = plugin;
             _pluginInterface = pluginInterface;
+            _log = log;
             _service = new LyricsService(msg => log.Information(msg), (ex, msg) => log.Warning(ex, msg));
 
             Size = new Vector2(900, 170);
@@ -116,10 +119,19 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
             if (!cfg.LyricsEnabled) return;
 
-            if (string.IsNullOrEmpty(cfg.LyricsUnisonKeyId))
+            if (string.IsNullOrEmpty(cfg.LyricsUnisonKeyId) && !_unisonKeyFailed)
             {
-                cfg.LyricsUnisonKeyId = UnisonClient.NewKeyId();
-                cfg.Save();
+                // Tried once per session: if making the key fails, only Unison is skipped (empty key id).
+                try
+                {
+                    cfg.LyricsUnisonKeyId = UnisonClient.NewKeyId();
+                    cfg.Save();
+                }
+                catch (Exception ex)
+                {
+                    _unisonKeyFailed = true;
+                    _log.Warning(ex, "[Lyrics] Could not make the Unison key; Unison is skipped.");
+                }
             }
 
             string key = TrackKey;
