@@ -55,7 +55,7 @@ namespace XivMediaPlayer.Windows
         private long _lastRawTimeMs = -1;
         private long _lastRawTick;
 
-        private long _previewUntilTick;
+        private bool _previewOn;
 
         public LyricsWindow(Plugin plugin, IDalamudPluginInterface pluginInterface, IPluginLog log)
             : base("Lyrics##XivMediaPlayerLyrics", BaseFlags, false)
@@ -78,13 +78,14 @@ namespace XivMediaPlayer.Windows
 
         public LyricsService Service => _service;
 
-        /// <summary>Show the box for a few seconds even with nothing playing, so it can be moved.</summary>
-        public void ShowPreview(int seconds = 20)
+        /// <summary>"Show box to move it" (Settings → Lyrics): box stays visible and unlocked until turned off. Not saved.</summary>
+        public bool PreviewOn
         {
-            _previewUntilTick = Environment.TickCount64 + (seconds * 1000L);
+            get => _previewOn;
+            set => _previewOn = value;
         }
 
-        private bool PreviewActive => Environment.TickCount64 < _previewUntilTick;
+        private bool PreviewActive => _previewOn;
 
         private string TrackKey
         {
@@ -171,7 +172,9 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
             TrackLyrics lyrics = _service.Current;
             bool locked = cfg.LyricsLocked && !PreviewActive;
-            bool showControls = !locked && (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) || PreviewActive);
+            // AllowWhenBlockedByActiveItem: while a button is being pressed ImGui otherwise reports "not hovered",
+            // the buttons would vanish mid-click and the click would never finish.
+            bool showControls = !locked && (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem) || PreviewActive);
 
             string urlKey = _plugin.LastStreamURL ?? string.Empty;
             int offsetMs = urlKey.Length > 0 && cfg.LyricsOffsetsMs.TryGetValue(urlKey, out int o) ? o : 0;
@@ -323,7 +326,7 @@ namespace XivMediaPlayer.Windows
             if (ImGui.SmallButton("Lock##lyr"))
             {
                 cfg.LyricsLocked = true;
-                _previewUntilTick = 0;
+                _previewOn = false;
                 cfg.Save();
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lock the box in place and let clicks go through it.\nUnlock in /media → Lyrics.");

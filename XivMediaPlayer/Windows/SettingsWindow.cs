@@ -497,18 +497,15 @@ namespace XivMediaPlayer.Windows
                 ImGui.SetTooltip(Localize("Locked: the box can't be moved or resized and mouse clicks go through it. Unlock it to move it again."));
             }
 
-            if (ImGui.Button(Localize("Show the box now to move it")))
+            bool previewOn = _plugin.LyricsWindow.PreviewOn;
+            if (ImGui.Checkbox(Localize("Show box to move it"), ref previewOn))
             {
-                if (!cfg.LyricsEnabled)
+                _plugin.LyricsWindow.PreviewOn = previewOn;
+                if (previewOn && !cfg.LyricsEnabled)
                 {
                     cfg.LyricsEnabled = true;
                     cfg.Save();
                 }
-                _plugin.LyricsWindow.ShowPreview(30);
-            }
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(Localize("Shows the box for 30 seconds (unlocked) even when nothing is playing."));
             }
 
             ImGui.Spacing();
