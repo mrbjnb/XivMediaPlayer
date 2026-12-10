@@ -13,8 +13,10 @@ using XivMediaPlayer.Lyrics;
 namespace XivMediaPlayer.Windows
 {
     /// <summary>
-    /// Subtitle-style lyrics box (fork: NhaUwU). Shows the current lyric line and its translation,
-    /// synced to the playing video. Drag to move, drag the corner to resize, lock to make it click-through.
+    /// Lyrics box (fork: NhaUwU). Two views, remembered: One line (the current line + translation, synced to
+    /// the video) and Full lyrics (the whole song, scrolls; for timed lyrics Auto-scroll follows the song).
+    /// Hover shows the song name, the Source dropdown and the buttons. Drag to move, drag the corner to
+    /// resize, lock to make it click-through.
     /// </summary>
     internal sealed class LyricsWindow : Window, IDisposable
     {
@@ -24,6 +26,8 @@ namespace XivMediaPlayer.Windows
             | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoCollapse;
 
         private const ImGuiWindowFlags LockedFlags = ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoInputs;
+
+        private const string NoSyncText = "Cannot find proper sync for this video";
 
         // Glyphs loaded into the lyrics font: Latin, Latin-1, Latin Extended A/B, combining marks,
         // Latin Extended Additional (all Vietnamese letters with tone marks), punctuation.
@@ -44,7 +48,7 @@ namespace XivMediaPlayer.Windows
 
         private IFontHandle? _lyricFont;
         private IFontHandle? _translationFont;
-        // Normal-size font for the status line, so Vietnamese artist/song names show correctly there too.
+        // Normal-size font for the controls, so Vietnamese artist/song names show correctly there too.
         private IFontHandle? _uiFont;
         private int _builtFontSize;
         private float _builtTranslationScale;
@@ -56,6 +60,14 @@ namespace XivMediaPlayer.Windows
         private long _lastRawTick;
 
         private bool _previewOn;
+        // The Source dropdown's list is its own popup window: keep the controls up while it is open.
+        private bool _sourceComboOpen;
+
+        // Full lyrics view. Auto-scroll: on when the view is switched on, off when the user scrolls,
+        // back on only when ticked. Not saved.
+        private bool _autoScroll = true;
+        private float _fullScroll;
+        private string _fullScrollFor = string.Empty;
 
         public LyricsWindow(Plugin plugin, IDalamudPluginInterface pluginInterface, IPluginLog log)
             : base("Lyrics##XivMediaPlayerLyrics", BaseFlags, false)
@@ -66,7 +78,7 @@ namespace XivMediaPlayer.Windows
 
             Size = new Vector2(900, 170);
             SizeCondition = ImGuiCond.FirstUseEver;
-            SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(240, 60), MaximumSize = new Vector2(3840, 1200) };
+            SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(240, 60), MaximumSize = new Vector2(3840, 2160) };
             RespectCloseHotkey = false;
             DisableWindowSounds = true;
             DisableFadeInFadeOut = true;
@@ -104,14 +116,26 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
             if (!cfg.LyricsEnabled) return;
 
+            if (string.IsNullOrEmpty(cfg.LyricsUnisonKeyId))
+            {
+                cfg.LyricsUnisonKeyId = UnisonClient.NewKeyId();
+                cfg.Save();
+            }
+
             string key = TrackKey;
             long durationMs = key.Length > 0 ? _plugin.GetPlaybackDurationMs() : 0;
-            _service.Update(
+            var track = new TrackInfo(
                 key,
                 _plugin.CurrentMediaTitle,
                 _plugin.CurrentStreamer,
                 durationMs > 0 ? durationMs / 1000.0 : null,
                 _plugin.IsCurrentStreamLive,
+                LyricsSources.YouTubeVideoId(_plugin.LastStreamURL),
+                _plugin.CurrentCaptionTrack);
+            _service.Update(
+                track,
+                LyricsSources.FromConfig(cfg.LyricsSource),
+                cfg.LyricsUnisonKeyId,
                 cfg.GetLyricsDisplayMode() != DisplayOriginalOnly,
                 string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim(),
                 GetTranslationSettings(cfg));
@@ -146,14 +170,6 @@ namespace XivMediaPlayer.Windows
             };
         }
 
-        /// <summary>Playback time for the lyrics (with this video's timing shift applied).</summary>
-        internal long LyricsTimeMs()
-        {
-            string urlKey = _plugin.LastStreamURL ?? string.Empty;
-            int offsetMs = urlKey.Length > 0 && _plugin.Config.LyricsOffsetsMs.TryGetValue(urlKey, out int o) ? o : 0;
-            return CurrentTimeMs() - offsetMs;
-        }
-
         public override bool DrawConditions()
         {
             var cfg = _plugin.Config;
@@ -174,20 +190,54 @@ namespace XivMediaPlayer.Windows
             bool locked = cfg.LyricsLocked && !PreviewActive;
             // AllowWhenBlockedByActiveItem: while a button is being pressed ImGui otherwise reports "not hovered",
             // the buttons would vanish mid-click and the click would never finish.
-            bool showControls = !locked && (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem) || PreviewActive);
+            bool hovered = ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
+            bool showControls = !locked && (hovered || PreviewActive || _sourceComboOpen);
+            if (locked) _sourceComboOpen = false;
 
-            string urlKey = _plugin.LastStreamURL ?? string.Empty;
-            int offsetMs = urlKey.Length > 0 && cfg.LyricsOffsetsMs.TryGetValue(urlKey, out int o) ? o : 0;
+            Vector2 winPos = ImGui.GetWindowPos();
+            Vector2 winSize = ImGui.GetWindowSize();
+            var drawList = ImGui.GetWindowDrawList();
 
-            // Pick the line to show.
+            if (!locked && showControls)
+            {
+                uint border = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.35f));
+                drawList.AddRect(winPos, winPos + winSize, border, 6f, ImDrawFlags.None, 1.5f);
+            }
+
+            if (cfg.LyricsFullView)
+                DrawFullView(drawList, winPos, winSize, lyrics, cfg, hovered && !locked, showControls);
+            else
+                DrawOneLine(drawList, winPos, winSize, lyrics, cfg);
+
+            if (showControls)
+            {
+                using (PushFont(_uiFont))
+                    DrawControls(lyrics);
+            }
+            else
+            {
+                _sourceComboOpen = false;
+            }
+        }
+
+        // ---------------- One line ----------------
+
+        private void DrawOneLine(ImDrawListPtr drawList, Vector2 winPos, Vector2 winSize, TrackLyrics lyrics, XivMediaPlayer.Configuration cfg)
+        {
             string lyricText = string.Empty;
             string? translationText = null;
-            if (lyrics.Status == LyricsStatus.Found && lyrics.IsTimed && lyrics.Lines.Count > 0)
+            if (lyrics.Status == LyricsStatus.Found && lyrics.Lines.Count > 0)
             {
-                long t = CurrentTimeMs() - offsetMs;
-                int index = LrcParser.FindIndex(lyrics.Lines, t);
-                if (index >= 0)
-                    (lyricText, translationText) = LineTexts(lyrics, index, cfg.GetLyricsDisplayMode());
+                if (lyrics.IsTimed)
+                {
+                    int index = LrcParser.FindIndex(lyrics.Lines, CurrentTimeMs());
+                    if (index >= 0)
+                        (lyricText, translationText) = LineTexts(lyrics, index, cfg.GetLyricsDisplayMode());
+                }
+                else
+                {
+                    translationText = NoSyncText; // small text: it's a note, not a lyric line
+                }
             }
             else if (PreviewActive && TrackKey.Length == 0)
             {
@@ -195,23 +245,7 @@ namespace XivMediaPlayer.Windows
                 translationText = "(preview) Drag this box to move it, drag its corner to resize";
             }
 
-            Vector2 winPos = ImGui.GetWindowPos();
-            Vector2 winSize = ImGui.GetWindowSize();
-            var drawList = ImGui.GetWindowDrawList();
-
-            if (!locked && (showControls || PreviewActive))
-            {
-                uint border = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.35f));
-                drawList.AddRect(winPos, winPos + winSize, border, 6f, ImDrawFlags.None, 1.5f);
-            }
-
             DrawSubtitle(drawList, winPos, winSize, lyricText, translationText, cfg);
-
-            if (showControls)
-            {
-                using (PushFont(_uiFont))
-                    DrawControls(lyrics, urlKey, offsetMs);
-            }
         }
 
         private void DrawSubtitle(ImDrawListPtr drawList, Vector2 winPos, Vector2 winSize, string lyricText, string? translationText, XivMediaPlayer.Configuration cfg)
@@ -286,43 +320,218 @@ namespace XivMediaPlayer.Windows
             }
         }
 
-        private void DrawControls(TrackLyrics lyrics, string urlKey, int offsetMs)
+        // ---------------- Full lyrics ----------------
+
+        /// <summary>One lyric line laid out for the full view (rows already wrapped).</summary>
+        private readonly struct FullBlock
+        {
+            public FullBlock(List<string> main, List<string> second, float top, float height)
+            {
+                Main = main;
+                Second = second;
+                Top = top;
+                Height = height;
+            }
+
+            public List<string> Main { get; }
+            public List<string> Second { get; }
+            public float Top { get; }
+            public float Height { get; }
+        }
+
+        private void DrawFullView(ImDrawListPtr drawList, Vector2 winPos, Vector2 winSize, TrackLyrics lyrics, XivMediaPlayer.Configuration cfg,
+            bool canScroll, bool showControls)
+        {
+            float padding = 10f;
+
+            if (cfg.LyricsBackgroundOpacity > 0.01f)
+            {
+                uint bg = ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, Math.Clamp(cfg.LyricsBackgroundOpacity, 0f, 1f)));
+                drawList.AddRectFilled(winPos, winPos + winSize, bg, 8f);
+            }
+
+            // Leave room for the controls at the top while they are shown.
+            float controlsHeight = 0f;
+            if (showControls)
+            {
+                using (PushFont(_uiFont))
+                    controlsHeight = 6f + ImGui.GetTextLineHeightWithSpacing() + ImGui.GetFrameHeightWithSpacing() + 4f;
+            }
+            float viewTop = winPos.Y + padding + controlsHeight;
+            float viewBottom = winPos.Y + winSize.Y - padding;
+            float viewHeight = Math.Max(1f, viewBottom - viewTop);
+
+            string scrollKey = lyrics.Key + "|" + (int)lyrics.UsedSource + "|" + lyrics.Lines.Count;
+            if (scrollKey != _fullScrollFor)
+            {
+                // Another song or source: start at the top (Auto-scroll keeps whatever the user chose).
+                _fullScrollFor = scrollKey;
+                _fullScroll = 0f;
+            }
+
+            if (lyrics.Status != LyricsStatus.Found || lyrics.Lines.Count == 0)
+            {
+                string msg = PreviewActive && TrackKey.Length == 0 ? "(preview) Drag this box to move it, drag its corner to resize" : string.Empty;
+                if (msg.Length > 0)
+                    using (PushFont(_translationFont))
+                        DrawOutlinedCentered(drawList, msg, winPos.X + (winSize.X / 2f), viewTop,
+                            ImGui.ColorConvertFloat4ToU32(cfg.LyricsTranslationColor), ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.85f)));
+                return;
+            }
+
+            bool timed = lyrics.IsTimed;
+            int mode = cfg.GetLyricsDisplayMode();
+            int current = timed ? LrcParser.FindIndex(lyrics.Lines, CurrentTimeMs()) : -1;
+            float maxWidth = Math.Max(50f, winSize.X - (padding * 4));
+
+            // Lay out every line (wrapped rows + translation rows).
+            float lyricLineHeight, transLineHeight;
+            using (PushFont(_lyricFont)) lyricLineHeight = ImGui.GetTextLineHeight();
+            using (PushFont(_translationFont)) transLineHeight = ImGui.GetTextLineHeight();
+            float lineGap = lyricLineHeight * 0.35f;
+
+            var blocks = new FullBlock[lyrics.Lines.Count];
+            float y = 0f;
+            float currentCenter = float.NaN;
+            for (int i = 0; i < lyrics.Lines.Count; i++)
+            {
+                (string main, string? second) = LineTexts(lyrics, i, mode);
+                List<string> mainRows, secondRows;
+                using (PushFont(_lyricFont)) mainRows = Wrap(main, maxWidth);
+                using (PushFont(_translationFont)) secondRows = string.IsNullOrEmpty(second) ? new List<string>() : Wrap(second!, maxWidth);
+                float h = mainRows.Count == 0 && secondRows.Count == 0
+                    ? lyricLineHeight * 0.5f // instrumental gap / verse break
+                    : (mainRows.Count * lyricLineHeight) + (secondRows.Count * transLineHeight);
+                blocks[i] = new FullBlock(mainRows, secondRows, y, h);
+                if (i == current) currentCenter = y + (h / 2f);
+                y += h + lineGap;
+            }
+            float contentHeight = Math.Max(0f, y - lineGap);
+            float maxScroll = Math.Max(0f, contentHeight - viewHeight);
+
+            // Mouse wheel over the box = the user scrolls by hand: Auto-scroll turns off.
+            float wheel = canScroll ? ImGui.GetIO().MouseWheel : 0f;
+            if (wheel != 0f)
+            {
+                _fullScroll -= wheel * lyricLineHeight * 2f;
+                if (timed) _autoScroll = false;
+            }
+            else if (timed && _autoScroll && !float.IsNaN(currentCenter))
+            {
+                // Glide towards keeping the current line in the middle.
+                float target = currentCenter - (viewHeight / 2f);
+                float step = Math.Min(1f, ImGui.GetIO().DeltaTime * 8f);
+                _fullScroll = Math.Abs(target - _fullScroll) < 1f ? target : _fullScroll + ((target - _fullScroll) * step);
+            }
+            _fullScroll = Math.Clamp(_fullScroll, 0f, maxScroll);
+
+            Vector4 normal = cfg.LyricsTextColor;
+            Vector4 dim = new(normal.X, normal.Y, normal.Z, normal.W * 0.5f);
+            Vector4 transNormal = cfg.LyricsTranslationColor;
+            Vector4 transDim = new(transNormal.X, transNormal.Y, transNormal.Z, transNormal.W * 0.5f);
+            uint outline = ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.85f));
+            float centerX = winPos.X + (winSize.X / 2f);
+
+            drawList.PushClipRect(new Vector2(winPos.X, viewTop), new Vector2(winPos.X + winSize.X, viewBottom), true);
+            for (int i = 0; i < blocks.Length; i++)
+            {
+                FullBlock b = blocks[i];
+                float top = viewTop + b.Top - _fullScroll;
+                if (top + b.Height < viewTop || top > viewBottom) continue;
+
+                // Timed + Auto-scroll: the current line stands out, the rest is dimmed.
+                bool dimmed = timed && _autoScroll && current >= 0 && i != current;
+                uint mainColor = ImGui.ColorConvertFloat4ToU32(dimmed ? dim : normal);
+                uint secondColor = ImGui.ColorConvertFloat4ToU32(dimmed ? transDim : transNormal);
+                float rowY = top;
+                using (PushFont(_lyricFont))
+                {
+                    foreach (string row in b.Main)
+                    {
+                        DrawOutlinedCentered(drawList, row, centerX, rowY, mainColor, outline);
+                        rowY += lyricLineHeight;
+                    }
+                }
+                using (PushFont(_translationFont))
+                {
+                    foreach (string row in b.Second)
+                    {
+                        DrawOutlinedCentered(drawList, row, centerX, rowY, secondColor, outline);
+                        rowY += transLineHeight;
+                    }
+                }
+            }
+            drawList.PopClipRect();
+        }
+
+        // ---------------- Controls (on hover) ----------------
+
+        private void DrawControls(TrackLyrics lyrics)
         {
             var cfg = _plugin.Config;
-            ImGui.SetCursorPos(new Vector2(8f, 6f));
+            float left = 8f;
+            ImGui.SetCursorPos(new Vector2(left, 6f));
 
+            // Row 1: song name on the left, the source's credit on the right.
             string status = lyrics.Status switch
             {
-                LyricsStatus.Found => lyrics.Source,
+                LyricsStatus.Found => lyrics.Title.Length > 0 ? lyrics.Title : _plugin.CurrentMediaTitle,
                 LyricsStatus.Idle => PreviewActive ? "Preview — nothing playing" : string.Empty,
                 _ => lyrics.Message,
             };
             if (!string.IsNullOrEmpty(lyrics.TranslationMessage)) status += "  |  " + lyrics.TranslationMessage;
-            if (lyrics.Status == LyricsStatus.Found && lyrics.IsTimed && !double.IsNaN(lyrics.DurationDiffSeconds) && Math.Abs(lyrics.DurationDiffSeconds) > 4)
-                status += $"  |  lyrics are {Math.Abs(lyrics.DurationDiffSeconds):0} s {(lyrics.DurationDiffSeconds < 0 ? "shorter" : "longer")} than the video: timing may need a shift";
-            ImGui.TextColored(new Vector4(0.85f, 0.85f, 0.85f, 1f), status);
+            var grey = new Vector4(0.85f, 0.85f, 0.85f, 1f);
+            ImGui.TextColored(grey, status);
+            if (lyrics.Status == LyricsStatus.Found && lyrics.Credit.Length > 0)
+            {
+                float creditWidth = ImGui.CalcTextSize(lyrics.Credit).X;
+                float x = ImGui.GetWindowWidth() - creditWidth - left;
+                ImGui.SameLine(Math.Max(x, ImGui.GetCursorPosX() + 12f));
+                ImGui.TextColored(grey, lyrics.Credit);
+            }
 
-            bool canShift = urlKey.Length > 0 && lyrics.Status == LyricsStatus.Found && lyrics.IsTimed;
-            if (!canShift) ImGui.BeginDisabled();
-            if (ImGui.SmallButton("-0.5 s##lyr")) SetOffset(urlKey, offsetMs - 500);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lyrics earlier");
-            ImGui.SameLine();
-            if (ImGui.SmallButton("+0.5 s##lyr")) SetOffset(urlKey, offsetMs + 500);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lyrics later");
-            ImGui.SameLine();
-            ImGui.TextUnformatted(offsetMs == 0 ? "shift 0 s" : $"shift {(offsetMs > 0 ? "+" : "")}{offsetMs / 1000.0:0.0} s");
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Reset##lyrshift")) SetOffset(urlKey, 0);
-            if (!canShift) ImGui.EndDisabled();
+            // Row 2: [Source ▾] [One line | Full lyrics] [Auto-scroll] [Retry] [Lock] [Settings]
+            ImGui.SetCursorPosX(left);
+            var selected = LyricsSources.FromConfig(cfg.LyricsSource);
+            string comboLabel = selected == LyricsSourceKind.Auto && lyrics.Status == LyricsStatus.Found
+                ? "Auto: " + LyricsSources.Name(lyrics.UsedSource)
+                : LyricsSources.Name(selected);
+            ImGui.SetNextItemWidth(Math.Max(150f, ImGui.CalcTextSize(comboLabel).X + ImGui.GetFrameHeight() + 16f));
+            if (ImGui.BeginCombo("##lyrsource", comboLabel))
+            {
+                _sourceComboOpen = true;
+                for (int i = 0; i < LyricsSources.Names.Length; i++)
+                {
+                    if (ImGui.Selectable(LyricsSources.Names[i] + "##lyrsrc" + i, i == (int)selected))
+                    {
+                        cfg.LyricsSource = i;
+                        cfg.Save();
+                    }
+                }
+                ImGui.EndCombo();
+            }
+            else
+            {
+                _sourceComboOpen = false;
+            }
 
             ImGui.SameLine();
-            if (ImGui.SmallButton("Full lyrics##lyr")) _plugin.FullLyricsWindow.Toggle();
-            ImGui.SameLine();
+            if (ViewButton("One line##lyrview", !cfg.LyricsFullView)) SetFullView(false);
+            ImGui.SameLine(0f, 2f);
+            if (ViewButton("Full lyrics##lyrview", cfg.LyricsFullView)) SetFullView(true);
+
+            if (cfg.LyricsFullView && lyrics.Status == LyricsStatus.Found && lyrics.IsTimed)
+            {
+                ImGui.SameLine();
+                ImGui.Checkbox("Auto-scroll##lyr", ref _autoScroll);
+            }
+
             if (lyrics.Status == LyricsStatus.Error || lyrics.Status == LyricsStatus.NotFound)
             {
-                if (ImGui.SmallButton("Retry##lyr")) _service.Reload();
                 ImGui.SameLine();
+                if (ImGui.SmallButton("Retry##lyr")) _service.Reload();
             }
+            ImGui.SameLine();
             if (ImGui.SmallButton("Lock##lyr"))
             {
                 cfg.LyricsLocked = true;
@@ -334,13 +543,25 @@ namespace XivMediaPlayer.Windows
             if (ImGui.SmallButton("Settings##lyr")) _plugin.OpenSettingsWindow();
         }
 
-        private void SetOffset(string urlKey, int value)
+        /// <summary>One half of the One line | Full lyrics switch; the active half is highlighted.</summary>
+        private static bool ViewButton(string label, bool active)
+        {
+            if (active) ImGui.PushStyleColor(ImGuiCol.Button, ImGui.GetStyle().Colors[(int)ImGuiCol.ButtonActive]);
+            bool clicked = ImGui.SmallButton(label);
+            if (active) ImGui.PopStyleColor();
+            return clicked && !active;
+        }
+
+        private void SetFullView(bool full)
         {
             var cfg = _plugin.Config;
-            if (urlKey.Length == 0) return;
-            if (value == 0) cfg.LyricsOffsetsMs.Remove(urlKey);
-            else cfg.LyricsOffsetsMs[urlKey] = Math.Clamp(value, -120_000, 120_000);
+            cfg.LyricsFullView = full;
             cfg.Save();
+            if (full)
+            {
+                _autoScroll = true;
+                _fullScrollFor = string.Empty;
+            }
         }
 
         /// <summary>Playback time in ms, smoothed between VLC's clock steps.</summary>
