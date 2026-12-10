@@ -18,6 +18,7 @@ namespace XivMediaPlayer.Lyrics
     }
 
     /// <summary>What the lyrics code needs to know about the playing video.</summary>
+    /// <param name="IsYouTubeMusic">music.youtube.com link → lyrics sources; otherwise the subtitle box (captions).</param>
     internal sealed record TrackInfo(
         string Key,
         string? Title,
@@ -25,7 +26,7 @@ namespace XivMediaPlayer.Lyrics
         double? DurationSeconds,
         bool IsLive,
         string? VideoId,
-        CaptionTrack? Caption);
+        bool IsYouTubeMusic);
 
     /// <summary>
     /// Everything the lyrics box needs for one track. Replaced as a whole (never changed in place),
@@ -71,13 +72,14 @@ namespace XivMediaPlayer.Lyrics
         private readonly Action<Exception, string> _logWarning;
 
         private readonly object _lock = new();
-        private readonly Dictionary<LyricsSourceKind, Task<SourceLyrics?>> _sourceTasks = new();
+        // Per video: "src:<kind>" for lyrics sources, "cap:<url>" for caption tracks.
+        private readonly Dictionary<string, Task<SourceLyrics?>> _sourceTasks = new();
         private CancellationTokenSource? _trackCts;
         private CancellationTokenSource? _translateCts;
 
         private volatile TrackLyrics _current = TrackLyrics.Empty;
         private string _requestedKey = string.Empty;
-        private LyricsSourceKind _requestedSource = LyricsSourceKind.Auto;
+        private string _requestedSelection = string.Empty;
         private bool _reloadRequested;
         private int _generation; // changes with every new request; guarded by _lock
         private string _translationRequestedFor = string.Empty;
@@ -90,16 +92,19 @@ namespace XivMediaPlayer.Lyrics
 
         public TrackLyrics Current => _current;
 
-        public void Update(TrackInfo track, LyricsSourceKind source,
+        /// <param name="source">Lyrics source (YouTube Music links).</param>
+        /// <param name="caption">Caption track picked in the dropdown (other links); null = none.</param>
+        public void Update(TrackInfo track, LyricsSourceKind source, CaptionOption? caption,
             bool wantTranslation, string targetLanguage, TranslationSettings translation)
         {
             bool trackChanged = track.Key != _requestedKey;
-            if (trackChanged || source != _requestedSource || _reloadRequested)
+            string selection = track.IsYouTubeMusic ? "src:" + (int)source : "cap:" + (caption?.Url ?? string.Empty);
+            if (trackChanged || selection != _requestedSelection || _reloadRequested)
             {
                 bool reload = _reloadRequested;
                 _reloadRequested = false;
                 _requestedKey = track.Key;
-                _requestedSource = source;
+                _requestedSelection = selection;
                 _translationRequestedFor = string.Empty;
                 _translateCts?.Cancel();
                 _translateCts = null;
@@ -122,14 +127,21 @@ namespace XivMediaPlayer.Lyrics
                     }
                     if (track.IsLive)
                     {
-                        _current = new TrackLyrics(track.Key, LyricsStatus.Live, "Live stream: no lyrics.");
+                        _current = new TrackLyrics(track.Key, LyricsStatus.Live, "Live stream: no subtitles.");
+                        return;
+                    }
+                    if (!track.IsYouTubeMusic && caption == null)
+                    {
+                        _current = new TrackLyrics(track.Key, LyricsStatus.NotFound, "No subtitles");
                         return;
                     }
 
                     _trackCts ??= new CancellationTokenSource();
                     CancellationToken ct = _trackCts.Token;
-                    _current = new TrackLyrics(track.Key, LyricsStatus.Searching, "Searching lyrics…");
-                    _ = Task.Run(() => ResolveAsync(track, source, generation, ct));
+                    _current = new TrackLyrics(track.Key, LyricsStatus.Searching, track.IsYouTubeMusic ? "Searching lyrics…" : "Loading subtitles…");
+                    _ = track.IsYouTubeMusic
+                        ? Task.Run(() => ResolveAsync(track, source, generation, ct))
+                        : Task.Run(() => LoadCaptionAsync(track, caption!, generation, ct));
                 }
                 return;
             }
@@ -219,16 +231,49 @@ namespace XivMediaPlayer.Lyrics
         }
 
         /// <summary>One request per source per video: later calls get the same task (and its result or error).</summary>
-        private Task<SourceLyrics?> GetSource(LyricsSourceKind kind, TrackInfo track, CancellationToken ct)
+        private Task<SourceLyrics?> GetSource(LyricsSourceKind kind, TrackInfo track, CancellationToken ct) =>
+            GetCached("src:" + (int)kind, () => FetchAsync(kind, track, ct));
+
+        private Task<SourceLyrics?> GetCached(string id, Func<Task<SourceLyrics?>> start)
         {
             lock (_lock)
             {
-                if (!_sourceTasks.TryGetValue(kind, out Task<SourceLyrics?>? task))
+                if (!_sourceTasks.TryGetValue(id, out Task<SourceLyrics?>? task))
                 {
-                    task = FetchAsync(kind, track, ct);
-                    _sourceTasks[kind] = task;
+                    task = start();
+                    _sourceTasks[id] = task;
                 }
                 return task;
+            }
+        }
+
+        /// <summary>Subtitle box (normal links): the picked caption track, timed to the video.</summary>
+        private async Task LoadCaptionAsync(TrackInfo track, CaptionOption caption, int generation, CancellationToken ct)
+        {
+            try
+            {
+                SourceLyrics? result = await GetCached("cap:" + caption.Url,
+                    () => YouTubeCaptions.GetAsync(caption.Url, ct)).ConfigureAwait(false);
+                if (result == null)
+                {
+                    Publish(generation, new TrackLyrics(track.Key, LyricsStatus.NotFound, "No subtitles"));
+                    return;
+                }
+                _logInfo($"[Lyrics] Using captions \"{caption.Label}\": {result.Lines.Count} lines.");
+                Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Found, string.Empty)
+                {
+                    Lines = result.Lines,
+                    UsedSource = LyricsSourceKind.YouTubeCaptions,
+                    IsTimed = true,
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                _logWarning(ex, "[Lyrics] Captions failed.");
+                Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Error, "Subtitles failed: " + ex.Message));
             }
         }
 
@@ -243,9 +288,6 @@ namespace XivMediaPlayer.Lyrics
                 case LyricsSourceKind.Unison:
                     if (track.VideoId == null) return null;
                     return await UnisonClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
-                case LyricsSourceKind.YouTubeCaptions:
-                    if (track.Caption == null) return null;
-                    return await YouTubeCaptions.GetAsync(track.Caption, ct).ConfigureAwait(false);
                 case LyricsSourceKind.YouTubeMusic:
                     if (track.VideoId == null) return null;
                     return await YouTubeMusicLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);

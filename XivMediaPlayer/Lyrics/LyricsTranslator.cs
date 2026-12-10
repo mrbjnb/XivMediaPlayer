@@ -117,7 +117,7 @@ namespace XivMediaPlayer.Lyrics
             string cachePrefix, CancellationToken ct)
         {
             string key = settings.ApiKey.Trim();
-            if (key.Length == 0) throw new InvalidOperationException("No DeepL API key (Settings → Lyrics).");
+            if (key.Length == 0) throw new InvalidOperationException("No DeepL API key (Settings → Subtitles).");
 
             // Free keys end with ":fx" and use the api-free host.
             string baseUrl = key.EndsWith(":fx", StringComparison.OrdinalIgnoreCase) ? "https://api-free.deepl.com" : "https://api.deepl.com";
@@ -164,8 +164,20 @@ namespace XivMediaPlayer.Lyrics
         {
             "en" => "EN-US",
             "pt" => "PT-BR",
+            "zh" => code.Trim().Equals("zh-TW", StringComparison.OrdinalIgnoreCase) ? "ZH-HANT" : "ZH-HANS",
+            "no" => "NB",
             var other => other.ToUpperInvariant(),
         };
+
+        /// <summary>Microsoft's codes differ for Chinese and Norwegian (zh-Hans / zh-Hant, nb).</summary>
+        public static string MicrosoftTargetCode(string code)
+        {
+            string c = (code ?? string.Empty).Trim();
+            if (c.Equals("zh-CN", StringComparison.OrdinalIgnoreCase)) return "zh-Hans";
+            if (c.Equals("zh-TW", StringComparison.OrdinalIgnoreCase)) return "zh-Hant";
+            string b = LanguageBase(c).ToLowerInvariant();
+            return b == "no" ? "nb" : b;
+        }
 
         // ---- Microsoft Translator v3.0 (https://learn.microsoft.com/azure/ai-services/translator/) ----
 
@@ -173,10 +185,10 @@ namespace XivMediaPlayer.Lyrics
             string cachePrefix, CancellationToken ct)
         {
             string key = settings.ApiKey.Trim();
-            if (key.Length == 0) throw new InvalidOperationException("No Microsoft Translator key (Settings → Lyrics).");
+            if (key.Length == 0) throw new InvalidOperationException("No Microsoft Translator key (Settings → Subtitles).");
             string region = settings.Region.Trim();
             string url = "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to="
-                + Uri.EscapeDataString(LanguageBase(targetLanguage).ToLowerInvariant());
+                + Uri.EscapeDataString(MicrosoftTargetCode(targetLanguage));
 
             // Limits: 1,000 items and 50,000 characters per request.
             foreach (List<string> chunk in ChunkByCount(unique, 900, 40_000))

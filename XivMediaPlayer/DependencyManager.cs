@@ -79,21 +79,21 @@ namespace XivMediaPlayer
                 string zipPath = Path.Combine(DependenciesDir, "Dependencies.zip");
 
                 // Download URL for the dependencies zip from the GitHub release
-                string url = $"https://github.com/Sebane1/XivMediaPlayer/releases/download/{_version}/XivMediaPlayer-Dependencies.zip";
+                string url = $"https://github.com/mrbjnb/XivMediaPlayer/releases/download/{_version}/XivMediaPlayer-Dependencies.zip";
                 
                 _pluginLog.Information($"Downloading dependencies from: {url}");
 
                 bool success = await TryDownloadDependencies(url, zipPath);
                 
                 if (!success) {
-                    string fallbackUrl = "https://github.com/Sebane1/XivMediaPlayer/releases/latest/download/XivMediaPlayer-Dependencies.zip";
+                    string fallbackUrl = "https://github.com/mrbjnb/XivMediaPlayer/releases/latest/download/XivMediaPlayer-Dependencies.zip";
                     _pluginLog.Information($"Version {_version} not found. Falling back to latest release: {fallbackUrl}");
                     success = await TryDownloadDependencies(fallbackUrl, zipPath);
                 }
 
                 if (!success) {
                     _pluginLog.Information("Direct fallback failed. Attempting to resolve via GitHub API...");
-                    string apiUrl = "https://api.github.com/repos/Sebane1/XivMediaPlayer/releases/latest";
+                    string apiUrl = "https://api.github.com/repos/mrbjnb/XivMediaPlayer/releases/latest";
                     string actualUrl = await ResolveLatestAssetUrl(apiUrl, "XivMediaPlayer-Dependencies.zip");
                     if (!string.IsNullOrEmpty(actualUrl)) {
                         _pluginLog.Information($"Resolved latest asset URL: {actualUrl}");

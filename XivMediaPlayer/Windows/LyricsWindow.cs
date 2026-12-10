@@ -29,12 +29,16 @@ namespace XivMediaPlayer.Windows
 
         private const string NoSyncText = "Cannot find proper sync for this video";
 
-        // Glyphs loaded into the lyrics font: Latin, Latin-1, Latin Extended A/B, combining marks,
-        // Latin Extended Additional (all Vietnamese letters with tone marks), punctuation.
+        // Glyphs always loaded into the subtitle fonts: Latin, Latin-1, Latin Extended A/B, modifier letters,
+        // combining marks, Russian, Latin Extended Additional (all Vietnamese letters), punctuation.
+        // Japanese / Korean / Chinese (≈32k characters) are NOT loaded whole: only the characters the current
+        // song or video uses are added (see CollectExtraChars), so the fonts stay small.
         internal static readonly ushort[] GlyphRanges =
         {
             0x0020, 0x024F,
+            0x02B0, 0x02FF, // modifier letters (e.g. Uzbek ʻ)
             0x0300, 0x036F,
+            0x0400, 0x045F, // Russian
             0x1E00, 0x1EFF,
             0x2000, 0x206F,
             0x20AB, 0x20AC,
@@ -52,6 +56,15 @@ namespace XivMediaPlayer.Windows
         private IFontHandle? _fullLyricFont;
         private IFontHandle? _fullTranslationFont;
         private int _builtFullFontSize;
+
+        // Characters outside GlyphRanges used by the current track (Japanese, Korean, Chinese …).
+        private readonly SortedSet<int> _extraChars = new();
+        private string _extraCharsFor = string.Empty;
+        private object? _scannedLyrics;
+        private string _scannedTitle = string.Empty;
+        private int _extraVersion;
+        private int _builtExtraVersion = -1;
+        private ushort[] _currentRanges = GlyphRanges;
         // Normal-size font for the controls, so Vietnamese artist/song names show correctly there too.
         private IFontHandle? _uiFont;
         private int _builtFontSize;
@@ -64,6 +77,13 @@ namespace XivMediaPlayer.Windows
         private long _lastRawTick;
 
         private bool _previewOn;
+
+        // Subtitle box (normal links): the video's caption tracks and the one picked (per video).
+        private bool _isYouTubeMusic;
+        private string _captionsBuiltFor = string.Empty;
+        private string _captionsTrackKey = string.Empty;
+        private List<CaptionOption> _captionOptions = new();
+        private int _captionIndex = -1;
 
         // Box size per view: the size last set by the code (view switch / settings) or by dragging the corner.
         private int _appliedView = -1;
@@ -128,6 +148,10 @@ namespace XivMediaPlayer.Windows
             if (!cfg.LyricsEnabled) return;
 
             string key = TrackKey;
+            string target = string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim();
+            _isYouTubeMusic = LyricsSources.IsYouTubeMusicLink(_plugin.LastStreamURL);
+            if (!_isYouTubeMusic) RefreshCaptionOptions(key, target);
+
             long durationMs = key.Length > 0 ? _plugin.GetPlaybackDurationMs() : 0;
             var track = new TrackInfo(
                 key,
@@ -136,13 +160,37 @@ namespace XivMediaPlayer.Windows
                 durationMs > 0 ? durationMs / 1000.0 : null,
                 _plugin.IsCurrentStreamLive,
                 LyricsSources.YouTubeVideoId(_plugin.LastStreamURL),
-                _plugin.CurrentCaptionTrack);
+                _isYouTubeMusic);
+            CaptionOption? caption = !_isYouTubeMusic && _captionIndex >= 0 && _captionIndex < _captionOptions.Count
+                ? _captionOptions[_captionIndex]
+                : null;
             _service.Update(
                 track,
                 LyricsSources.FromConfig(cfg.LyricsSource),
+                caption,
                 cfg.GetLyricsDisplayMode() != DisplayOriginalOnly,
-                string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim(),
+                target,
                 GetTranslationSettings(cfg));
+        }
+
+        /// <summary>
+        /// Rebuilds the caption dropdown when the video or the "Translate to" language changes. A new video starts
+        /// at the default track; a new language keeps the picked track if it is still there.
+        /// </summary>
+        private void RefreshCaptionOptions(string trackKey, string target)
+        {
+            string builtFor = trackKey + "\n" + target;
+            if (builtFor == _captionsBuiltFor) return;
+            _captionsBuiltFor = builtFor;
+
+            string? previousUrl = _captionIndex >= 0 && _captionIndex < _captionOptions.Count ? _captionOptions[_captionIndex].Url : null;
+            var lists = trackKey.Length > 0 ? _plugin.CurrentCaptions : null;
+            _captionOptions = YouTubeCaptions.BuildOptions(lists?.Uploaded, lists?.Automatic, target, out int defaultIndex);
+
+            bool sameVideo = trackKey == _captionsTrackKey;
+            _captionsTrackKey = trackKey;
+            int kept = sameVideo && previousUrl != null ? _captionOptions.FindIndex(o => o.Url == previousUrl) : -1;
+            _captionIndex = kept >= 0 ? kept : defaultIndex;
         }
 
         // Values of Configuration.LyricsDisplayMode.
@@ -184,6 +232,7 @@ namespace XivMediaPlayer.Windows
         public override void PreDraw()
         {
             Flags = _plugin.Config.LyricsLocked && !PreviewActive ? BaseFlags | LockedFlags : BaseFlags;
+            CollectExtraChars();
             EnsureFonts();
         }
 
@@ -491,8 +540,22 @@ namespace XivMediaPlayer.Windows
             if (lyrics.Status == LyricsStatus.Found && lyrics.Credits.Count > 0)
                 DrawCredits(lyrics.Credits, left, grey);
 
-            // Row 2: [Source ▾] [One line | Full lyrics] [Auto-scroll] [Retry] [Lock] [Settings]
+            // Row 2: [Source or captions ▾] [One line | Full transcript] [Auto-scroll] [Retry] [Lock] [Settings]
             ImGui.SetCursorPosX(left);
+            if (_isYouTubeMusic) DrawSourceCombo(lyrics);
+            else DrawCaptionCombo();
+
+            ImGui.SameLine();
+            if (ViewButton("One line##lyrview", !cfg.LyricsFullView)) SetFullView(false);
+            ImGui.SameLine(0f, 2f);
+            if (ViewButton("Full transcript##lyrview", cfg.LyricsFullView)) SetFullView(true);
+            DrawControlsTail(lyrics);
+        }
+
+        /// <summary>YouTube Music links: the lyrics Source dropdown (remembered).</summary>
+        private void DrawSourceCombo(TrackLyrics lyrics)
+        {
+            var cfg = _plugin.Config;
             var selected = LyricsSources.FromConfig(cfg.LyricsSource);
             string comboLabel = selected == LyricsSourceKind.Auto && lyrics.Status == LyricsStatus.Found
                 ? "Auto: " + LyricsSources.Name(lyrics.UsedSource)
@@ -515,12 +578,35 @@ namespace XivMediaPlayer.Windows
             {
                 _sourceComboOpen = false;
             }
+        }
 
-            ImGui.SameLine();
-            if (ViewButton("One line##lyrview", !cfg.LyricsFullView)) SetFullView(false);
-            ImGui.SameLine(0f, 2f);
-            if (ViewButton("Full lyrics##lyrview", cfg.LyricsFullView)) SetFullView(true);
+        /// <summary>Other links: the video's caption tracks (picked per video).</summary>
+        private void DrawCaptionCombo()
+        {
+            string label = _captionIndex >= 0 && _captionIndex < _captionOptions.Count ? _captionOptions[_captionIndex].Label : "No subtitles";
+            ImGui.SetNextItemWidth(Math.Max(150f, ImGui.CalcTextSize(label).X + ImGui.GetFrameHeight() + 16f));
+            if (_captionOptions.Count == 0) ImGui.BeginDisabled();
+            if (ImGui.BeginCombo("##lyrcaptions", label))
+            {
+                _sourceComboOpen = true;
+                for (int i = 0; i < _captionOptions.Count; i++)
+                {
+                    if (ImGui.Selectable(_captionOptions[i].Label + "##lyrcap" + i, i == _captionIndex))
+                        _captionIndex = i;
+                }
+                ImGui.EndCombo();
+            }
+            else
+            {
+                _sourceComboOpen = false;
+            }
+            if (_captionOptions.Count == 0) ImGui.EndDisabled();
+        }
 
+        /// <summary>Rest of the second hover row: [Auto-scroll] [Retry] [Lock] [Settings].</summary>
+        private void DrawControlsTail(TrackLyrics lyrics)
+        {
+            var cfg = _plugin.Config;
             if (cfg.LyricsFullView && lyrics.Status == LyricsStatus.Found && lyrics.IsTimed)
             {
                 ImGui.SameLine();
@@ -539,7 +625,7 @@ namespace XivMediaPlayer.Windows
                 _previewOn = false;
                 cfg.Save();
             }
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lock the box in place and let clicks go through it.\nUnlock in /media → Lyrics.");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lock the box in place and let clicks go through it.\nUnlock in /media → Subtitles.");
             ImGui.SameLine();
             if (ImGui.SmallButton("Settings##lyr")) _plugin.OpenSettingsWindow();
         }
@@ -712,13 +798,16 @@ namespace XivMediaPlayer.Windows
             drawList.AddText(pos, color, text);
         }
 
-        /// <summary>Word wrap with the current font.</summary>
+        /// <summary>
+        /// Word wrap with the current font. A "word" wider than the box (Japanese / Chinese lines have no spaces)
+        /// is broken between characters.
+        /// </summary>
         private static List<string> Wrap(string text, float maxWidth)
         {
             var rows = new List<string>();
             if (string.IsNullOrWhiteSpace(text)) return rows;
             string row = string.Empty;
-            foreach (string word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string word in SplitLongWords(text.Split(' ', StringSplitOptions.RemoveEmptyEntries), maxWidth))
             {
                 string candidate = row.Length == 0 ? word : row + " " + word;
                 if (row.Length > 0 && ImGui.CalcTextSize(candidate).X > maxWidth)
@@ -735,7 +824,120 @@ namespace XivMediaPlayer.Windows
             return rows;
         }
 
-        /// <summary>(Re)builds the fonts when a size setting changes (after it stays still for 0.4 s).</summary>
+        /// <summary>Words wider than <paramref name="maxWidth"/> cut into pieces that fit (never inside a surrogate pair).</summary>
+        private static IEnumerable<string> SplitLongWords(IEnumerable<string> words, float maxWidth)
+        {
+            foreach (string word in words)
+            {
+                if (ImGui.CalcTextSize(word).X <= maxWidth)
+                {
+                    yield return word;
+                    continue;
+                }
+                int start = 0;
+                for (int i = 1; i <= word.Length; i++)
+                {
+                    if (i < word.Length && char.IsLowSurrogate(word[i])) continue;
+                    if (i == word.Length)
+                    {
+                        yield return word.Substring(start);
+                        break;
+                    }
+                    if (ImGui.CalcTextSize(word.Substring(start, i - start + 1)).X > maxWidth && i > start)
+                    {
+                        yield return word.Substring(start, i - start);
+                        start = i;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Adds every character of the current track's text (lyrics, translations, titles, credits) that the base
+        /// glyph ranges don't cover. A new track starts a new set, so the fonts only ever hold one track's extras.
+        /// </summary>
+        private void CollectExtraChars()
+        {
+            TrackLyrics lyrics = _service.Current;
+            string title = _plugin.CurrentMediaTitle ?? string.Empty;
+            if (ReferenceEquals(lyrics, _scannedLyrics) && title == _scannedTitle) return;
+            _scannedLyrics = lyrics;
+            _scannedTitle = title;
+
+            if (lyrics.Key != _extraCharsFor)
+            {
+                _extraCharsFor = lyrics.Key;
+                if (_extraChars.Count > 0)
+                {
+                    _extraChars.Clear();
+                    _extraVersion++;
+                }
+            }
+
+            bool added = false;
+            void Scan(string? text)
+            {
+                if (string.IsNullOrEmpty(text)) return;
+                foreach (char ch in text)
+                {
+                    int c = ch;
+                    if (char.IsSurrogate(ch) || c < 0x20 || InBaseRanges(c)) continue; // ImGui ranges are 16-bit
+                    if (_extraChars.Add(c)) added = true;
+                }
+            }
+            Scan(title);
+            Scan(lyrics.Title);
+            Scan(lyrics.Message);
+            foreach (LyricLine line in lyrics.Lines) Scan(line.Text);
+            if (lyrics.Translations != null) foreach (string? t in lyrics.Translations) Scan(t);
+            foreach (CreditPart part in lyrics.Credits) Scan(part.Text);
+            if (added) _extraVersion++;
+        }
+
+        private static bool InBaseRanges(int c)
+        {
+            for (int i = 0; i + 1 < GlyphRanges.Length && GlyphRanges[i] != 0; i += 2)
+                if (c >= GlyphRanges[i] && c <= GlyphRanges[i + 1]) return true;
+            return false;
+        }
+
+        /// <summary>Base ranges + the extra characters (neighbours merged into one range), 0-terminated.</summary>
+        internal static ushort[] BuildRanges(IEnumerable<int> extra)
+        {
+            var list = new List<ushort>();
+            for (int i = 0; i + 1 < GlyphRanges.Length && GlyphRanges[i] != 0; i += 2)
+            {
+                list.Add(GlyphRanges[i]);
+                list.Add(GlyphRanges[i + 1]);
+            }
+            int start = -1, prev = -1;
+            foreach (int c in extra)
+            {
+                if (start >= 0 && c == prev + 1)
+                {
+                    prev = c;
+                    continue;
+                }
+                if (start >= 0)
+                {
+                    list.Add((ushort)start);
+                    list.Add((ushort)prev);
+                }
+                start = prev = c;
+            }
+            if (start >= 0)
+            {
+                list.Add((ushort)start);
+                list.Add((ushort)prev);
+            }
+            list.Add(0);
+            return list.ToArray();
+        }
+
+        /// <summary>
+        /// (Re)builds the fonts when a size setting changes (after it stays still for 0.4 s) or when the track
+        /// needs characters the fonts don't have yet (right away).
+        /// </summary>
         private void EnsureFonts()
         {
             var cfg = _plugin.Config;
@@ -744,10 +946,11 @@ namespace XivMediaPlayer.Windows
             long now = Environment.TickCount64;
 
             int fullSize = FullFontSize(cfg);
-            if (_lyricFont != null && size == _builtFontSize && fullSize == _builtFullFontSize
-                && Math.Abs(scale - _builtTranslationScale) < 0.001f) return;
+            bool sizesSame = size == _builtFontSize && fullSize == _builtFullFontSize && Math.Abs(scale - _builtTranslationScale) < 0.001f;
+            bool glyphsSame = _extraVersion == _builtExtraVersion;
+            if (_lyricFont != null && sizesSame && glyphsSame) return;
 
-            if (_lyricFont != null)
+            if (_lyricFont != null && !sizesSame)
             {
                 int pendingKey = (size * 1000) + fullSize;
                 if (pendingKey != _pendingFontSize)
@@ -769,24 +972,29 @@ namespace XivMediaPlayer.Windows
             _pendingFontSize = (size * 1000) + fullSize;
 
             var atlas = _pluginInterface.UiBuilder.FontAtlas;
-            if (_uiFont == null)
+            if (!glyphsSame || _uiFont == null)
             {
+                _builtExtraVersion = _extraVersion;
+                _currentRanges = BuildRanges(_extraChars);
+                _uiFont?.Dispose();
+                ushort[] uiRanges = _currentRanges;
                 float uiPx = _pluginInterface.UiBuilder.FontDefaultSizePx;
                 _uiFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
-                    tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = uiPx, GlyphRanges = GlyphRanges })));
+                    tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = uiPx, GlyphRanges = uiRanges })));
             }
+            ushort[] ranges = _currentRanges;
             float lyricPx = size;
             float transPx = MathF.Max(10f, size * scale);
             _lyricFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
-                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = lyricPx, GlyphRanges = GlyphRanges })));
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = lyricPx, GlyphRanges = ranges })));
             _translationFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
-                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = transPx, GlyphRanges = GlyphRanges })));
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = transPx, GlyphRanges = ranges })));
             float fullPx = fullSize;
             float fullTransPx = MathF.Max(10f, fullSize * scale);
             _fullLyricFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
-                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = fullPx, GlyphRanges = GlyphRanges })));
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkMedium, new SafeFontConfig { SizePx = fullPx, GlyphRanges = ranges })));
             _fullTranslationFont = atlas.NewDelegateFontHandle(e => e.OnPreBuild(tk =>
-                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = fullTransPx, GlyphRanges = GlyphRanges })));
+                tk.AddDalamudAssetFont(DalamudAsset.NotoSansCjkRegular, new SafeFontConfig { SizePx = fullTransPx, GlyphRanges = ranges })));
         }
 
         public void Dispose()

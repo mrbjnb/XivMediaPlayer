@@ -67,7 +67,7 @@ namespace XivMediaPlayer.Windows
                     }
                     ImGui.EndTabItem();
                 }
-                if (ImGui.BeginTabItem(Localize("Lyrics")))
+                if (ImGui.BeginTabItem(Localize("Subtitles")))
                 {
                     DrawLyricsTab();
                     ImGui.EndTabItem();
@@ -455,9 +455,7 @@ namespace XivMediaPlayer.Windows
             }
         }
 
-        // Lyrics subtitles (fork: NhaUwU). Translation targets are Latin-script languages only,
-        // because the lyrics font only loads Latin + Vietnamese letters.
-        private static readonly string[] LyricsLanguageCodes = { "en", "vi", "fr", "de", "es", "pt", "it", "id" };
+        // Subtitles / lyrics (fork: NhaUwU). Translation targets: XivMediaPlayer.Lyrics.LyricsLanguages (Latin letters only).
         private static readonly string[] LyricsServiceNames = { "Google Translate", "DeepL", "Microsoft Translator" };
 
         private static void OpenUrl(string url)
@@ -469,7 +467,6 @@ namespace XivMediaPlayer.Windows
             catch { }
         }
 
-        private static readonly string[] LyricsLanguageNames = { "English", "Vietnamese", "Français", "Deutsch", "Español", "Português", "Italiano", "Bahasa Indonesia" };
 
         /// <summary>Box width/height sliders for one view of the lyrics box (same values as dragging its corner).</summary>
         private void DrawLyricsBoxSize(bool full)
@@ -494,14 +491,14 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
 
             bool enabled = cfg.LyricsEnabled;
-            if (ImGui.Checkbox(Localize("Show lyrics subtitles"), ref enabled))
+            if (ImGui.Checkbox(Localize("Show subtitles"), ref enabled))
             {
                 cfg.LyricsEnabled = enabled;
                 cfg.Save();
             }
             if (ImGui.IsItemHovered())
             {
-                ImGui.SetTooltip(Localize("Shows synced lyrics while a song plays. Works best with YouTube Music."));
+                ImGui.SetTooltip(Localize("YouTube Music: lyrics. YouTube: captions."));
             }
 
             bool locked = cfg.LyricsLocked;
@@ -539,7 +536,7 @@ namespace XivMediaPlayer.Windows
             }
             DrawLyricsBoxSize(full: false);
 
-            ImGui.TextDisabled(Localize("Full lyrics"));
+            ImGui.TextDisabled(Localize("Full transcript"));
             int fullFont = XivMediaPlayer.Windows.LyricsWindow.FullFontSize(cfg);
             if (ImGui.SliderInt(Localize("Font size (px)") + "##lyrfull", ref fullFont, 12, 96))
             {
@@ -589,11 +586,10 @@ namespace XivMediaPlayer.Windows
                 cfg.Save();
             }
 
-            int langIndex = Array.IndexOf(LyricsLanguageCodes, cfg.LyricsTranslateTo);
-            if (langIndex < 0) langIndex = 0;
-            if (ImGui.Combo(Localize("Translate to"), ref langIndex, LyricsLanguageNames, LyricsLanguageNames.Length))
+            string langCode = string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo;
+            if (LanguagePicker.Draw(Localize("Translate to"), ref langCode))
             {
-                cfg.LyricsTranslateTo = LyricsLanguageCodes[langIndex];
+                cfg.LyricsTranslateTo = langCode;
                 cfg.Save();
             }
 
