@@ -68,13 +68,34 @@ jobs:
           popd
         shell: bash
 
+      # Release notes (fork: NhaUwU): the "## <version>" section of CHANGELOG.md → release text + repo.json Changelog.
+      - name: Read release notes from CHANGELOG.md
+        run: |
+          $ver = '${{ github.ref_name }}'
+          $buf = @()
+          if (Test-Path ./CHANGELOG.md) {
+            $in = $false
+            foreach ($l in (Get-Content ./CHANGELOG.md -Encoding UTF8)) {
+              if ($l -match '^##\s+v?(\S+)') {
+                if ($in) { break }
+                if ($matches[1] -eq $ver) { $in = $true }
+                continue
+              }
+              if ($in) { $buf += $l }
+            }
+          }
+          $notes = ($buf -join "`n").Trim()
+          Set-Content -Path ./changelog_section.md -Value $notes -Encoding UTF8
+          $body = if ($notes.Length -gt 0) { $notes + "`n`n" + 'A build of the XivMediaPlayer plugin. Do not install this manually. Install via the dalamud repo link!' } else { 'A build of the XivMediaPlayer plugin. Do not install this manually. Install via the dalamud repo link!' }
+          Set-Content -Path ./release_body.md -Value $body -Encoding UTF8
+
       - name: Create Release
         uses: ncipollo/release-action@v1.12.0
         with:
           name: XivMediaPlayer ${{ github.ref_name }}
           artifacts: "./XivMediaPlayer/bin/x64/*.zip"
           tag: ${{ github.ref_name }}
-          body: "A build of the XivMediaPlayer plugin. Do not install this manually. Install via the dalamud repo link!"
+          bodyFile: ./release_body.md
           omitBodyDuringUpdate: true
           allowUpdates: true
           replacesArtifacts: true
@@ -90,6 +111,9 @@ jobs:
           $json[0].DownloadLinkInstall = $json[0].DownloadLinkInstall -replace '[^/]+/XivMediaPlayer.zip',"$ver/XivMediaPlayer.zip"
           $json[0].DownloadLinkTesting = $json[0].DownloadLinkTesting -replace '[^/]+/XivMediaPlayer.zip',"$ver/XivMediaPlayer.zip"
           $json[0].DownloadLinkUpdate = $json[0].DownloadLinkUpdate -replace '[^/]+/XivMediaPlayer.zip',"$ver/XivMediaPlayer.zip"
+          $notes = (Get-Content -Raw ./changelog_section.md -Encoding UTF8)
+          if ($null -eq $notes) { $notes = '' }
+          $json[0] | Add-Member -NotePropertyName Changelog -NotePropertyValue $notes.Trim() -Force
           $content = ConvertTo-Json @($json) -Depth 10
           set-content -Path $path -Value $content
 
