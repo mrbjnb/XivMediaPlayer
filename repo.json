@@ -10,6 +10,7 @@
     "InternalName": "XivMediaPlayer",
     "AssemblyVersion": "0.1.7.9",
     "TestingAssemblyVersion": "0.1.8.0",
+    "TestingDalamudApiLevel": 15,
     "RepoUrl": "https://github.com/mrbjnb/XivMediaPlayer",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
