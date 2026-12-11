@@ -1097,17 +1097,18 @@ float4 PS(VS_OUT input) : SV_TARGET {
        if (px > 0.45 && px < 0.7 && py > 0.45 && py < 0.55) color.rgb = float3(1, 1, 1); // minute hand
     }
 
-    // DMCA Button (Top Right: 0.92 - 0.98, 0.04 - 0.12)
+    // Copy link Button (Top Right: 0.92 - 0.98, 0.04 - 0.12) (fork: NhaUwU, was the DMCA 'i')
     if (uv.x > 0.92 && uv.x < 0.98 && uv.y > 0.04 && uv.y < 0.12) {
        color.rgb = lerp(color.rgb, float3(0.05, 0.05, 0.05), 0.7);
        float px = (uv.x - 0.92) / 0.06;
        float py = (uv.y - 0.04) / 0.08;
-       
-       // draw 'i' for info/report
-       if (px > 0.4 && px < 0.6) {
-           if (py > 0.2 && py < 0.3) color.rgb = float3(1, 1, 1);
-           if (py > 0.4 && py < 0.8) color.rgb = float3(1, 1, 1);
-       }
+
+       // draw copy icon: two overlapping square outlines (back one hidden behind the front one)
+       bool inFront = px > 0.4 && px < 0.8 && py > 0.4 && py < 0.8;
+       bool frontEdge = inFront && (px < 0.47 || px > 0.73 || py < 0.47 || py > 0.73);
+       bool inBack = px > 0.2 && px < 0.6 && py > 0.2 && py < 0.6;
+       bool backEdge = inBack && (px < 0.27 || px > 0.53 || py < 0.27 || py > 0.53);
+       if (frontEdge || (backEdge && !inFront)) color.rgb = float3(1, 1, 1);
     }
 
     if (uv.y > 0.85) {

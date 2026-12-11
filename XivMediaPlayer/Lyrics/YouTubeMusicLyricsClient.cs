@@ -28,9 +28,15 @@ namespace XivMediaPlayer.Lyrics
         {
             JsonNode? next = await GetNextAsync(videoId, ct).ConfigureAwait(false);
             string? browseId = FindLyricsBrowseId(next);
-            if (browseId == null) return null;
+            if (browseId == null)
+            {
+                SubtitlesDebug.Log($"YouTube Music lyrics: {(next == null ? "no reply" : "this video has no Lyrics tab")}.");
+                return null;
+            }
             JsonNode? browse = await PostAsync("browse", new JsonObject { ["browseId"] = browseId }, ct).ConfigureAwait(false);
-            return ParseBrowse(browse);
+            SourceLyrics? result = ParseBrowse(browse);
+            if (result == null) SubtitlesDebug.Log("YouTube Music lyrics: the Lyrics tab had no text.");
+            return result;
         }
 
         // The "next" reply of the last video, shared by Better Lyrics (song info) and the lyrics tab lookup.

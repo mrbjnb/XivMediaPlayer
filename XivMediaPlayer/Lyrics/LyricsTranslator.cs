@@ -42,7 +42,7 @@ namespace XivMediaPlayer.Lyrics
         private const string Separator = "\n\n;\n\n";
         private const int MaxEncodedChunkLength = 6000;
 
-        private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+        private static readonly HttpClient Http = new(SubtitlesDebug.CreateHandler()) { Timeout = TimeSpan.FromSeconds(20) };
         private static readonly ConcurrentDictionary<string, string?> Cache = new();
 
         /// <summary>

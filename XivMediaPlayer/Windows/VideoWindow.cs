@@ -403,24 +403,10 @@ namespace XivMediaPlayer.Windows {
           if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Re-resolve and replay the current media"));
           ImGui.SameLine();
 
-          // DMCA
-          if (ImGui.Button(L("DMCA"), wideBtnSize)) {
-              string url = _plugin.LastStreamURL;
-              if (!string.IsNullOrEmpty(url)) {
-                  string domain = _plugin.Translate("the site administrator");
-                  try {
-                      Uri uri = new Uri(url);
-                      domain = uri.Host;
-                  } catch { }
-                  
-                  string dmcaText = _plugin.FormatDmcaClipboardText(url, domain);
-                  ImGui.SetClipboardText(dmcaText);
-                  _plugin.PrintChat("[Media Player] DMCA contact info and URL copied to clipboard.");
-              } else {
-                  _plugin.PrintErrorChat("[Media Player] No active media URL to copy.");
-              }
+          // Copy link (fork: NhaUwU, replaces the DMCA button): copies the link that was played.
+          if (ImGui.Button(L("Copy link"), new Vector2(64, btnH))) {
+              _plugin.CopyCurrentLink();
           }
-          if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Copy DMCA info & media URL to clipboard"));
           ImGui.SameLine();
 
           // Kill

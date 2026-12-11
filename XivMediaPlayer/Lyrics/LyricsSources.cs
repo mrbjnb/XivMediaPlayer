@@ -15,6 +15,7 @@ namespace XivMediaPlayer.Lyrics
         YouTubeMusic = 3,
         LrcLib = 4,
         BetterLyrics = 5, // added after the others, so saved choices keep their meaning
+        BetterLyricsQq = 6, // QQ Music through Better Lyrics' /qq/getLyrics (2026-12-11)
     }
 
     /// <summary>One piece of a credit line: text, optionally a link opened on click.</summary>
@@ -51,19 +52,21 @@ namespace XivMediaPlayer.Lyrics
         public static readonly LyricsSourceKind[] AutoOrder =
         {
             LyricsSourceKind.BetterLyrics,
+            LyricsSourceKind.BetterLyricsQq,
             LyricsSourceKind.Unison,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
         };
 
         /// <summary>Labels, indexed by <see cref="LyricsSourceKind"/>.</summary>
-        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics" };
+        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics", "QQ Music (Better Lyrics)" };
 
         /// <summary>Order of the Source dropdown (YouTube Music links): Auto, then the same order Auto tries.</summary>
         public static readonly LyricsSourceKind[] DropdownOrder =
         {
             LyricsSourceKind.Auto,
             LyricsSourceKind.BetterLyrics,
+            LyricsSourceKind.BetterLyricsQq,
             LyricsSourceKind.Unison,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
@@ -85,7 +88,7 @@ namespace XivMediaPlayer.Lyrics
 
         private static HttpClient CreateClient()
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var client = new HttpClient(SubtitlesDebug.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15) };
             string version = typeof(LyricsSources).Assembly.GetName().Version?.ToString() ?? "0";
             client.DefaultRequestHeaders.TryAddWithoutValidation(
                 "User-Agent",

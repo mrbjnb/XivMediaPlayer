@@ -20,7 +20,7 @@ namespace XivMediaPlayer.Lyrics
 
         private static HttpClient CreateClient()
         {
-            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var client = new HttpClient(SubtitlesDebug.CreateHandler()) { Timeout = TimeSpan.FromSeconds(15) };
             string version = typeof(LrcLibClient).Assembly.GetName().Version?.ToString() ?? "0";
             client.DefaultRequestHeaders.TryAddWithoutValidation(
                 "User-Agent",

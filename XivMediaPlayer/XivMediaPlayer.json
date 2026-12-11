@@ -1,6 +1,6 @@
 {
   "Author": "Sebastina (modified by NhaUwU)",
-  "Name": "XivMediaPlayer",
+  "Name": "XIVMediaPlayer",
   "Description": "Standalone media player plugin with Twitch, RTMP, and yt-dlp stream playback integrated into FFXIV.",
   "Punchline": "Watch Twitch streams and play media right inside FFXIV!",
   "RepoUrl": "https://github.com/mrbjnb/XivMediaPlayer",

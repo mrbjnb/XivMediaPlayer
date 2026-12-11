@@ -283,6 +283,33 @@ namespace XivMediaPlayer
         /// Saves recent XivMediaPlayer warnings/errors from dalamud.log to a text file the user picked
         /// (fork: NhaUwU — replaces uploading them to the original author's server).
         /// </summary>
+        public (bool Ok, string Message) ExportSubtitlesLog(string path)
+        {
+            try
+            {
+                var manifest = _pluginInterface.Manifest;
+                var cfg = Config;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"{manifest.Name} {manifest.AssemblyVersion}{(_pluginInterface.IsTesting ? " (testing)" : string.Empty)} - subtitles debug log");
+                sb.AppendLine($"Installed from: {(_pluginInterface.SourceRepository ?? string.Empty)}");
+                sb.AppendLine($"Exported (UTC): {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
+                sb.AppendLine($"Settings: show subtitles {cfg.LyricsEnabled}, source {XivMediaPlayer.Lyrics.LyricsSources.Name(XivMediaPlayer.Lyrics.LyricsSources.FromConfig(cfg.LyricsSource))}, "
+                    + $"SABR {cfg.EnableSabrProxy}, translation service {cfg.LyricsTranslationService} (0 Google, 1 DeepL, 2 Microsoft), "
+                    + $"DeepL key {(string.IsNullOrEmpty(cfg.LyricsDeepLApiKey) ? "empty" : "set")}, Microsoft key {(string.IsNullOrEmpty(cfg.LyricsMicrosoftApiKey) ? "empty" : "set")}");
+                sb.AppendLine();
+                List<string> lines = XivMediaPlayer.Lyrics.SubtitlesDebug.Snapshot();
+                if (lines.Count == 0) sb.AppendLine("No subtitle log lines yet. Play a video with Debug log ticked, then export again.");
+                foreach (string line in lines) sb.AppendLine(line);
+                System.IO.File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(false));
+                return (true, path);
+            }
+            catch (Exception ex)
+            {
+                _pluginLog.Warning(ex, "[Lyrics] Could not export the subtitles log.");
+                return (false, ex.Message);
+            }
+        }
+
         public (bool Ok, string Message) ExportDiagnosticLog(string path)
         {
             try
@@ -291,7 +318,7 @@ namespace XivMediaPlayer
                 List<string> lines = _diagnosticLogMonitor.GetPendingLinesSnapshot();
                 var manifest = _pluginInterface.Manifest;
                 var sb = new System.Text.StringBuilder();
-                sb.AppendLine($"{manifest.InternalName} {manifest.AssemblyVersion}{(_pluginInterface.IsTesting ? " (testing)" : string.Empty)}");
+                sb.AppendLine($"{manifest.Name} {manifest.AssemblyVersion}{(_pluginInterface.IsTesting ? " (testing)" : string.Empty)}");
                 sb.AppendLine($"Installed from: {(_pluginInterface.SourceRepository ?? string.Empty)}");
                 sb.AppendLine($"Exported (UTC): {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
                 sb.AppendLine();
@@ -330,8 +357,19 @@ namespace XivMediaPlayer
             }
         }
 
-        public string FormatDmcaClipboardText(string url, string domain) =>
-            string.Format(Translate("Content URL: {0}\n\nPlease contact {1} to report this content."), url, domain);
+        /// <summary>Copies the link that was played (the pasted link, e.g. music.youtube.com) to the clipboard
+        /// (fork: NhaUwU; the TV's top-right button and the video window's "Copy link", which were DMCA info).</summary>
+        public void CopyCurrentLink()
+        {
+            string url = _lastStreamURL;
+            if (string.IsNullOrEmpty(url))
+            {
+                PrintErrorChat("[Media Player] No active media URL to copy.");
+                return;
+            }
+            ImGui.SetClipboardText(url);
+            PrintChat("[Media Player] Link copied.");
+        }
 
         public void ApplyUiLanguageFromConfig()
         {
@@ -5074,7 +5112,7 @@ namespace XivMediaPlayer
                 {
                     ImGui.SetNextWindowPos(new System.Numerics.Vector2(ImGui.GetIO().DisplaySize.X / 2 - 200, ImGui.GetIO().DisplaySize.Y / 2 - 50));
                     ImGui.SetNextWindowSize(new System.Numerics.Vector2(400, 100));
-                    if (ImGui.Begin(Translate("XivMediaPlayer - Initial Setup"), ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove))
+                    if (ImGui.Begin(Translate("XIVMediaPlayer - Initial Setup"), ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove))
                     {
                         ImGui.TextWrapped(Translate(_dependencyManager.Status));
                         if (_dependencyManager.IsDownloading)
@@ -5579,24 +5617,10 @@ namespace XivMediaPlayer
                                     }
                                 });
                             }
-                            // DMCA Top Right (0.92 - 0.98, 0.04 - 0.12)
+                            // Copy link Top Right (0.92 - 0.98, 0.04 - 0.12) (fork: NhaUwU, was DMCA info)
                             else if (uv.Y >= 0.04f && uv.Y <= 0.12f && uv.X >= 0.92f && uv.X <= 0.98f)
                             {
-                                string url = _lastStreamURL;
-                                if (!string.IsNullOrEmpty(url)) {
-                                    string domain = Translate("the site administrator");
-                                    try {
-                                        Uri uri = new Uri(url);
-                                        domain = uri.Host;
-                                        PrintChat("[Media Player] Opening DMCA Information...");
-                                    } catch { }
-                                    
-                                    string dmcaText = FormatDmcaClipboardText(url, domain);
-                                    ImGui.SetClipboardText(dmcaText);
-                                    PrintChat("[Media Player] DMCA contact info and URL copied to clipboard.");
-                                } else {
-                                    PrintErrorChat("[Media Player] No active media URL to copy.");
-                                }
+                                CopyCurrentLink();
                             }
                             else if (_isHistoryMenuOpen)
                             {

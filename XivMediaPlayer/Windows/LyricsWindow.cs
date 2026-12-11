@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using Dalamud;
 using Dalamud.Bindings.ImGui;
@@ -145,9 +146,18 @@ namespace XivMediaPlayer.Windows
         public override void Update()
         {
             var cfg = _plugin.Config;
+            SubtitlesDebug.Enabled = cfg.SubtitlesDebugLog;
             if (!cfg.LyricsEnabled) return;
 
             string key = TrackKey;
+            if (SubtitlesDebug.Enabled && key != _debugLoggedKey)
+            {
+                _debugLoggedKey = key;
+                if (key.Length > 0)
+                    SubtitlesDebug.Log($"Video: link {LinkForLog(_plugin.LastStreamURL)}, SABR {(cfg.EnableSabrProxy ? "ON (no captions)" : "off")}, "
+                        + $"show {cfg.GetLyricsDisplayMode()} (0 both, 1 original, 2 translation), translate to {DebugTargetLanguage(cfg)}, "
+                        + $"view {(cfg.LyricsFullView ? "Full transcript" : "One line")}.");
+            }
             string target = string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim();
             _isYouTubeMusic = LyricsSources.IsYouTubeMusicLink(_plugin.LastStreamURL);
             if (!_isYouTubeMusic) RefreshCaptionOptions(key, target);
@@ -191,6 +201,38 @@ namespace XivMediaPlayer.Windows
             _captionsTrackKey = trackKey;
             int kept = sameVideo && previousUrl != null ? _captionOptions.FindIndex(o => o.Url == previousUrl) : -1;
             _captionIndex = kept >= 0 ? kept : defaultIndex;
+
+            if (trackKey.Length > 0 && SubtitlesDebug.Enabled)
+            {
+                SubtitlesDebug.Log(lists == null
+                    ? "Captions: no caption list for this video (SABR on, not a yt-dlp video, or video info not read yet)."
+                    : $"Captions: uploaded [{string.Join(", ", lists.Uploaded?.Keys ?? Enumerable.Empty<string>())}], "
+                      + $"auto-generated {lists.Automatic?.Count ?? 0} languages; dropdown {_captionOptions.Count} entries "
+                      + $"[{string.Join(" | ", _captionOptions.Select(o => o.Label))}], picked "
+                      + (_captionIndex >= 0 && _captionIndex < _captionOptions.Count ? $"\"{_captionOptions[_captionIndex].Label}\"" : "none") + ".");
+            }
+        }
+
+        private string _debugLoggedKey = string.Empty;
+
+        /// <summary>Debug log just ticked: start a fresh log and look up the playing video again, so every step is logged.</summary>
+        internal void RestartDebugLog()
+        {
+            SubtitlesDebug.Clear();
+            _debugLoggedKey = string.Empty;
+            _captionsBuiltFor = string.Empty;
+            _service.Reload();
+        }
+
+        private static string DebugTargetLanguage(XivMediaPlayer.Configuration cfg) =>
+            string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim();
+
+        /// <summary>Link for the debug log: site + path + only the v= part (no tokens or other query values).</summary>
+        private static string LinkForLog(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri? uri)) return "(none)";
+            string? id = LyricsSources.YouTubeVideoId(url);
+            return uri.Host + uri.AbsolutePath + (id != null && uri.Query.Contains("v=") ? "?v=" + id : string.Empty);
         }
 
         // Values of Configuration.LyricsDisplayMode.

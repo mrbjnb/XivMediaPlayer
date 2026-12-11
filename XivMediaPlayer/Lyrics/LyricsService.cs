@@ -87,7 +87,12 @@ namespace XivMediaPlayer.Lyrics
         public LyricsService(Action<string> logInfo, Action<Exception, string> logWarning)
         {
             _logInfo = logInfo;
-            _logWarning = logWarning;
+            // Subtitle errors also go to the subtitles debug log (only while it's ticked).
+            _logWarning = (ex, msg) =>
+            {
+                logWarning(ex, msg);
+                SubtitlesDebug.Error(msg, ex);
+            };
         }
 
         public TrackLyrics Current => _current;
@@ -122,16 +127,24 @@ namespace XivMediaPlayer.Lyrics
 
                     if (track.Key.Length == 0)
                     {
+                        SubtitlesDebug.Log("No video playing (or its title isn't known yet): nothing to look up.");
                         _current = TrackLyrics.Empty;
                         return;
                     }
+                    SubtitlesDebug.Log(
+                        $"New lookup{(reload ? " (Retry)" : string.Empty)}: {(track.IsYouTubeMusic ? "YouTube Music link → lyrics sources" : "other link → captions")}, "
+                        + $"video id {track.VideoId ?? "(none)"}, title \"{track.Title}\", channel \"{track.Uploader}\", "
+                        + $"length {(track.DurationSeconds.HasValue ? track.DurationSeconds.Value.ToString("0.0") + " s" : "unknown")}, live {track.IsLive}, "
+                        + (track.IsYouTubeMusic ? $"source {LyricsSources.Name(source)}" : $"caption track {(caption == null ? "(none)" : "\"" + caption.Label + "\"")}"));
                     if (track.IsLive)
                     {
+                        SubtitlesDebug.Log("Live stream: no lookup.");
                         _current = new TrackLyrics(track.Key, LyricsStatus.Live, "Live stream: no subtitles.");
                         return;
                     }
                     if (!track.IsYouTubeMusic && caption == null)
                     {
+                        SubtitlesDebug.Log("Result: No subtitles (this video has no caption tracks).");
                         _current = new TrackLyrics(track.Key, LyricsStatus.NotFound, "No subtitles");
                         return;
                     }
@@ -192,7 +205,12 @@ namespace XivMediaPlayer.Lyrics
                         lastError = ex;
                         continue;
                     }
-                    if (result == null) continue;
+                    if (result == null)
+                    {
+                        SubtitlesDebug.Log($"{LyricsSources.Name(kind)}: nothing.");
+                        continue;
+                    }
+                    SubtitlesDebug.Log($"{LyricsSources.Name(kind)}: {result.Lines.Count} lines, {(result.IsTimed ? "timed" : "not timed")}.");
                     firstAny ??= result;
                     if (result.IsTimed)
                     {
@@ -204,6 +222,7 @@ namespace XivMediaPlayer.Lyrics
 
                 if (chosen == null)
                 {
+                    SubtitlesDebug.Log(lastError != null ? "Result: Lyrics search failed (see ERROR above)." : "Result: No lyrics found (no source had lyrics).");
                     Publish(generation, lastError != null
                         ? new TrackLyrics(track.Key, LyricsStatus.Error, "Lyrics search failed: " + lastError.Message)
                         : new TrackLyrics(track.Key, LyricsStatus.NotFound, "No lyrics found"));
@@ -211,6 +230,7 @@ namespace XivMediaPlayer.Lyrics
                 }
 
                 _logInfo($"[Lyrics] Using {LyricsSources.Name(chosen.Source)}: {chosen.Lines.Count} lines, {(chosen.IsTimed ? "timed" : "not timed")}.");
+                SubtitlesDebug.Log($"Result: using {LyricsSources.Name(chosen.Source)}.");
                 Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Found, string.Empty)
                 {
                     Lines = chosen.Lines,
@@ -256,10 +276,12 @@ namespace XivMediaPlayer.Lyrics
                     () => YouTubeCaptions.GetAsync(caption.Url, ct)).ConfigureAwait(false);
                 if (result == null)
                 {
+                    SubtitlesDebug.Log($"Captions \"{caption.Label}\": downloaded but no text lines. Result: No subtitles.");
                     Publish(generation, new TrackLyrics(track.Key, LyricsStatus.NotFound, "No subtitles"));
                     return;
                 }
                 _logInfo($"[Lyrics] Using captions \"{caption.Label}\": {result.Lines.Count} lines.");
+                SubtitlesDebug.Log($"Result: captions \"{caption.Label}\", {result.Lines.Count} lines.");
                 Publish(generation, new TrackLyrics(track.Key, LyricsStatus.Found, string.Empty)
                 {
                     Lines = result.Lines,
@@ -280,11 +302,16 @@ namespace XivMediaPlayer.Lyrics
         private async Task<SourceLyrics?> FetchAsync(LyricsSourceKind kind, TrackInfo track, CancellationToken ct)
         {
             await Task.Yield();
+            if (track.VideoId == null && kind != LyricsSourceKind.LrcLib)
+                SubtitlesDebug.Log($"{LyricsSources.Name(kind)}: no YouTube video id in the link, skipped.");
             switch (kind)
             {
                 case LyricsSourceKind.BetterLyrics:
                     if (track.VideoId == null) return null;
                     return await BetterLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
+                case LyricsSourceKind.BetterLyricsQq:
+                    if (track.VideoId == null) return null;
+                    return await BetterLyricsClient.GetQqAsync(track.VideoId, ct).ConfigureAwait(false);
                 case LyricsSourceKind.Unison:
                     if (track.VideoId == null) return null;
                     return await UnisonClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
@@ -303,6 +330,7 @@ namespace XivMediaPlayer.Lyrics
         {
             string cleaned = LyricsMatcher.CleanTitle(track.Title);
             string cleanUploader = LyricsMatcher.CleanUploader(track.Uploader);
+            SubtitlesDebug.Log($"LRCLib: cleaned title \"{cleaned}\", channel \"{cleanUploader}\".");
             if (cleaned.Length == 0) return null;
 
             var queries = new List<Func<Task<List<LrcLibRecord>>>>();
@@ -330,6 +358,8 @@ namespace XivMediaPlayer.Lyrics
                 if (i > 0) await Task.Delay(300, ct).ConfigureAwait(false); // LRCLib asks for a pause between requests
                 List<LrcLibRecord> records = await queries[i]().ConfigureAwait(false);
                 LyricsMatch? m = LyricsMatcher.PickBest(records, matchTitle, track.Uploader, track.DurationSeconds);
+                SubtitlesDebug.Log($"LRCLib: search {i + 1}/{queries.Count}: {records.Count} results, best match "
+                    + (m == null ? "none" : $"\"{m.Record.ArtistName} – {m.Record.TrackName}\" (score {m.Score})"));
                 if (m != null && (best == null || m.Score > best.Score)) best = m;
                 if (best != null && best.Score >= 85) break; // good enough, don't ask LRCLib again
             }
@@ -350,7 +380,11 @@ namespace XivMediaPlayer.Lyrics
             try
             {
                 var texts = found.Lines.Select(l => l.Text).ToList();
+                SubtitlesDebug.Log($"Translation: {translation.Service} → {targetLanguage}, {texts.Count(x => x.Trim().Length > 0)} lines, "
+                    + $"key {(translation.Service == TranslationService.Google ? "not needed" : translation.ApiKey.Length > 0 ? "set" : "MISSING")}.");
                 string?[] translated = await LyricsTranslator.TranslateAsync(texts, targetLanguage, translation, ct).ConfigureAwait(false);
+                SubtitlesDebug.Log($"Translation: done, {translated.Count(x => !string.IsNullOrEmpty(x))} lines translated "
+                    + "(lines already in that language stay untranslated).");
                 Publish(generation, Copy(found, targetLanguage, translated, string.Empty));
             }
             catch (OperationCanceledException)
