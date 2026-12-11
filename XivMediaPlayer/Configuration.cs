@@ -217,9 +217,6 @@ namespace XivMediaPlayer
 
 
 
-        /// <summary>Automatically upload XivMediaPlayer warnings/errors from dalamud.log to the sync server.</summary>
-
-        public bool AutoSendDiagnosticLogs { get; set; } = false;
 
 
 
@@ -478,7 +475,6 @@ namespace XivMediaPlayer
             if (versioned.Version < 6)
             {
 
-                AutoSendDiagnosticLogs = false;
 
                 NotifyOnDiagnosticLogs = true;
 

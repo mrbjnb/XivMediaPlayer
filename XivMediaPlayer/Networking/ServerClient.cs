@@ -349,51 +349,6 @@ namespace XivMediaPlayer.Networking
             }
         }
 
-        public async Task<DiagnosticLogSubmitResult?> SubmitDiagnosticLogsAsync(DiagnosticLogReport report)
-        {
-            try
-            {
-                using var request = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/diagnostics/logs")
-                {
-                    Content = JsonContent.Create(report),
-                };
-                request.Headers.UserAgent.ParseAdd("XivMediaPlayer/1.0");
-
-                using var response = await _httpClient.SendAsync(request);
-                if (response.IsSuccessStatusCode)
-                {
-                    DiagnosticLogSubmitResult? result = await response.Content.ReadFromJsonAsync<DiagnosticLogSubmitResult>();
-                    if (result != null)
-                    {
-                        result.Success = true;
-                    }
-
-                    return result;
-                }
-
-                string body = await response.Content.ReadAsStringAsync();
-                _log.Warning($"Diagnostic log upload failed ({(int)response.StatusCode}): {body}");
-
-                return new DiagnosticLogSubmitResult
-                {
-                    Success = false,
-                    ErrorMessage = string.IsNullOrWhiteSpace(body)
-                        ? "The server rejected the error report."
-                        : body,
-                };
-            }
-            catch (Exception ex)
-            {
-                _log.Error(ex, "Failed to upload diagnostic logs");
-            }
-
-            return new DiagnosticLogSubmitResult
-            {
-                Success = false,
-                ErrorMessage = "Could not send error report. Check your internet connection and try again.",
-            };
-        }
-
         public async Task<List<WatchPartyEvent>> GetEventsAsync(string? datacenter = null, string? world = null)
         {
             try
