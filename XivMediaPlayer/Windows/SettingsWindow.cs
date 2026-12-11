@@ -12,8 +12,8 @@ namespace XivMediaPlayer.Windows
     {
         private Plugin _plugin;
         private Action _onVolumeFix;
-        private string _diagnosticUserNote = string.Empty;
-        private DateTime _lastDiagnosticEligibilityRefreshUtc = DateTime.MinValue;
+        // Save window for "Export error log" (fork: NhaUwU).
+        private readonly Dalamud.Interface.ImGuiFileDialog.FileDialogManager _fileDialog = new();
 
         public SettingsWindow(Plugin plugin, Action onVolumeFix = null) :
           base("Media Player Settings", ImGuiWindowFlags.NoCollapse, false)
@@ -30,6 +30,7 @@ namespace XivMediaPlayer.Windows
         {
             WindowName = Localize("Media Player Settings");
             _ = _plugin.TranslationRevision;
+            _fileDialog.Draw();
 
             if (ImGui.BeginTabBar("MediaPlayerSettingsTabs"))
             {
@@ -775,22 +776,9 @@ namespace XivMediaPlayer.Windows
 
         private void DrawDiagnosticReportSection()
         {
-            if ((DateTime.UtcNow - _lastDiagnosticEligibilityRefreshUtc).TotalSeconds >= 60)
-            {
-                _lastDiagnosticEligibilityRefreshUtc = DateTime.UtcNow;
-                _plugin.RefreshDiagnosticReportEligibility();
-            }
-
             ImGui.Spacing();
-            ImGui.TextColored(new Vector4(0.7f, 0.9f, 1.0f, 1.0f), Localize("Error reports"));
+            ImGui.TextColored(new Vector4(0.7f, 0.9f, 1.0f, 1.0f), Localize("Error log"));
             ImGui.Separator();
-            ImGui.TextWrapped(
-              Localize("If something isn't working, you can send recent plugin warnings and errors from your Dalamud log. Only XivMediaPlayer messages are included, not your whole log file."));
-
-            if (!string.IsNullOrWhiteSpace(_plugin.DiagnosticReportBlockReason))
-            {
-                ImGui.TextColored(new Vector4(1f, 0.45f, 0.35f, 1f), _plugin.DiagnosticReportBlockReason);
-            }
 
             if (_plugin.HasPendingDiagnosticReports)
             {
@@ -802,50 +790,17 @@ namespace XivMediaPlayer.Windows
                 ImGui.TextColored(new Vector4(0.5f, 0.8f, 0.5f, 1f), Localize("No recent plugin errors detected."));
             }
 
-            bool autoSend = _plugin.Config.AutoSendDiagnosticLogs;
-            if (!_plugin.CanSendDiagnosticReports)
+            // Saves the XivMediaPlayer warnings/errors to a file the user picks (fork: nothing is uploaded).
+            if (ImGui.Button(Localize("Export error log")))
             {
-                ImGui.BeginDisabled();
-            }
-            if (ImGui.Checkbox(Localize("Automatically send error reports"), ref autoSend))
-            {
-                _plugin.Config.AutoSendDiagnosticLogs = autoSend;
-                _plugin.Config.Save();
-            }
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.SetTooltip(Localize("When enabled, recent plugin errors are uploaded automatically (at most once every 10 minutes)."));
-            }
-            if (!_plugin.CanSendDiagnosticReports)
-            {
-                ImGui.EndDisabled();
-            }
-
-            ImGui.InputText(Localize("What went wrong? (optional)"), ref _diagnosticUserNote, 256);
-
-            bool canSend = _plugin.CanSendDiagnosticReports;
-            if (_plugin.IsSendingDiagnosticLogs)
-            {
-                ImGui.BeginDisabled();
-                ImGui.Button(Localize("Sending error report..."));
-                ImGui.EndDisabled();
-            }
-            else
-            {
-                if (!canSend)
-                {
-                    ImGui.BeginDisabled();
-                }
-                if (ImGui.Button(Localize("Send error report")))
-                {
-                    string note = _diagnosticUserNote;
-                    _plugin.SendDiagnosticReport(note);
-                    _diagnosticUserNote = string.Empty;
-                }
-                if (!canSend)
-                {
-                    ImGui.EndDisabled();
-                }
+                _fileDialog.SaveFileDialog(Localize("Export error log"), ".txt", $"XivMediaPlayer-errors-{DateTime.Now:yyyy-MM-dd}", ".txt",
+                    (ok, path) =>
+                    {
+                        if (!ok) return;
+                        var (saved, message) = _plugin.ExportDiagnosticLog(path);
+                        if (saved) _plugin.PrintChat("[Media Player] Error log saved: " + message);
+                        else _plugin.PrintErrorChat("[Media Player] Could not save the error log: " + message);
+                    });
             }
         }
 

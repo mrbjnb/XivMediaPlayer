@@ -114,15 +114,9 @@ namespace XivMediaPlayer
         private YtDlpManager _ytDlpManager;
         private Task _ytDlpInitTask;
         private readonly DalamudLogMonitor _diagnosticLogMonitor = new();
-        private readonly DiagnosticReportPolicy _diagnosticReportPolicy = new();
-        private DiagnosticReportEligibility? _diagnosticEligibility;
-        private string? _diagnosticReportBlockReason;
-        private DateTime _diagnosticEligibilityCheckedUtc = DateTime.MinValue;
         private readonly string _pluginVersion;
         private DateTime _lastDiagnosticScanUtc = DateTime.MinValue;
-        private DateTime _lastAutoDiagnosticSendUtc = DateTime.MinValue;
         private bool _diagnosticNotifyShown;
-        private int _isSendingDiagnostics;
 
         private string _lastLocationKey = "";
         private MediaGameObject? _playerObject;
@@ -217,39 +211,8 @@ namespace XivMediaPlayer
         public YtDlpManager YtDlpManager => _ytDlpManager;
         internal int TranslationRevision => _translationRevision;
         public bool HasPendingDiagnosticReports => _diagnosticLogMonitor.HasPendingReports;
-        public bool IsSendingDiagnosticLogs => Interlocked.CompareExchange(ref _isSendingDiagnostics, 0, 0) != 0;
         public int DiagnosticPendingCount => _diagnosticLogMonitor.PendingLineCount;
         public string DiagnosticPendingSummary => _diagnosticLogMonitor.PendingSummary;
-        public bool CanSendDiagnosticReports => _diagnosticEligibility?.CanSend ?? false;
-        public string? DiagnosticReportBlockReason => _diagnosticReportBlockReason;
-
-        public void RefreshDiagnosticReportEligibility()
-        {
-            _ = Task.Run(async () =>
-            {
-                DiagnosticReportEligibility eligibility =
-                    await _diagnosticReportPolicy.EvaluateAsync(_pluginInterface).ConfigureAwait(false);
-                _diagnosticEligibility = eligibility;
-                _diagnosticReportBlockReason = eligibility.CanSend ? null : eligibility.BlockReason;
-                _diagnosticEligibilityCheckedUtc = DateTime.UtcNow;
-            });
-        }
-
-        private async Task<DiagnosticReportEligibility> GetDiagnosticReportEligibilityAsync()
-        {
-            if (_diagnosticEligibility != null
-                && (DateTime.UtcNow - _diagnosticEligibilityCheckedUtc).TotalMinutes < 10)
-            {
-                return _diagnosticEligibility;
-            }
-
-            DiagnosticReportEligibility eligibility =
-                await _diagnosticReportPolicy.EvaluateAsync(_pluginInterface).ConfigureAwait(false);
-            _diagnosticEligibility = eligibility;
-            _diagnosticReportBlockReason = eligibility.CanSend ? null : eligibility.BlockReason;
-            _diagnosticEligibilityCheckedUtc = DateTime.UtcNow;
-            return eligibility;
-        }
 
         public string Translate(string text) => Localization.Translation.Get(text);
 
@@ -316,101 +279,33 @@ namespace XivMediaPlayer
             });
         }
 
-        /// <summary>Uploads recent XivMediaPlayer warnings/errors from dalamud.log to the sync server.</summary>
-        public void SendDiagnosticReport(string? userNote = null)
+        /// <summary>
+        /// Saves recent XivMediaPlayer warnings/errors from dalamud.log to a text file the user picked
+        /// (fork: NhaUwU — replaces uploading them to the original author's server).
+        /// </summary>
+        public (bool Ok, string Message) ExportDiagnosticLog(string path)
         {
-            _diagnosticLogMonitor.ScanForNewIssues();
-            if (!_diagnosticLogMonitor.HasPendingReports)
+            try
             {
-                PrintChat("[Media Player] No recent plugin errors were found to send.");
-                return;
+                _diagnosticLogMonitor.ScanForNewIssues();
+                List<string> lines = _diagnosticLogMonitor.GetPendingLinesSnapshot();
+                var manifest = _pluginInterface.Manifest;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"{manifest.InternalName} {manifest.AssemblyVersion}{(_pluginInterface.IsTesting ? " (testing)" : string.Empty)}");
+                sb.AppendLine($"Installed from: {(_pluginInterface.SourceRepository ?? string.Empty)}");
+                sb.AppendLine($"Exported (UTC): {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
+                sb.AppendLine();
+                if (lines.Count == 0) sb.AppendLine("No recent plugin errors were found.");
+                foreach (string line in lines) sb.AppendLine(line);
+                System.IO.File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(false));
+                _diagnosticNotifyShown = false;
+                return (true, path);
             }
-
-            if (Interlocked.CompareExchange(ref _isSendingDiagnostics, 1, 0) != 0)
+            catch (Exception ex)
             {
-                PrintChat("[Media Player] Error report upload already in progress.");
-                return;
+                _pluginLog.Warning(ex, "[Diagnostics] Could not export the error log.");
+                return (false, ex.Message);
             }
-
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    DiagnosticReportEligibility eligibility = await GetDiagnosticReportEligibilityAsync().ConfigureAwait(false);
-                    if (!eligibility.CanSend)
-                    {
-                        string reason = eligibility.BlockReason;
-                        EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] " + reason));
-                        return;
-                    }
-
-                    (bool ok, string? errorMessage) = await SendDiagnosticReportCoreAsync("manual", userNote).ConfigureAwait(false);
-                    EnqueueFrameworkAction(() =>
-                    {
-                        if (ok)
-                        {
-                            PrintChat("[Media Player] Error report sent. Thank you!");
-                            _diagnosticNotifyShown = false;
-                        }
-                        else
-                        {
-                            PrintErrorChat("[Media Player] " + (errorMessage ?? "Could not send error report. Check your internet connection and try again."));
-                        }
-                    });
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _isSendingDiagnostics, 0);
-                }
-            });
-        }
-
-        private async Task<(bool Success, string? ErrorMessage)> SendDiagnosticReportCoreAsync(string trigger, string? userNote)
-        {
-            DiagnosticReportEligibility eligibility = await GetDiagnosticReportEligibilityAsync().ConfigureAwait(false);
-            if (!eligibility.CanSend)
-            {
-                _diagnosticReportBlockReason = eligibility.BlockReason;
-                return (false, eligibility.BlockReason);
-            }
-
-            _diagnosticLogMonitor.ScanForNewIssues();
-            List<string> lines = _diagnosticLogMonitor.GetPendingLinesSnapshot();
-            if (lines.Count == 0)
-            {
-                return (false, "No recent plugin errors were found to send.");
-            }
-
-            var manifest = _pluginInterface.Manifest;
-            var report = new DiagnosticLogReport
-            {
-                PluginVersion = manifest.AssemblyVersion.ToString(),
-                PluginInternalName = manifest.InternalName,
-                PluginAuthor = manifest.Author,
-                PluginRepoUrl = manifest.RepoUrl,
-                PluginSource = _pluginInterface.SourceRepository ?? string.Empty,
-                IsTestingRelease = _pluginInterface.IsTesting,
-                OwnerId = _config.OwnerId,
-                Trigger = trigger,
-                UserNote = string.IsNullOrWhiteSpace(userNote) ? null : userNote.Trim(),
-                Summary = _diagnosticLogMonitor.PendingSummary,
-                ClientUtc = DateTime.UtcNow,
-                LogLines = lines,
-            };
-
-            DiagnosticLogSubmitResult? result = await ServerClient.SubmitDiagnosticLogsAsync(report).ConfigureAwait(false);
-            if (result == null || !result.Success)
-            {
-                if (!string.IsNullOrWhiteSpace(result?.ErrorMessage))
-                {
-                    _diagnosticReportBlockReason = result.ErrorMessage;
-                }
-
-                return (false, result?.ErrorMessage);
-            }
-
-            _diagnosticLogMonitor.ClearPending();
-            return (true, null);
         }
 
         private void TryPeriodicDiagnosticScan()
@@ -427,42 +322,11 @@ namespace XivMediaPlayer
                 return;
             }
 
-            if (_config.AutoSendDiagnosticLogs
-                && (DateTime.UtcNow - _lastAutoDiagnosticSendUtc).TotalMinutes >= 10)
-            {
-                _lastAutoDiagnosticSendUtc = DateTime.UtcNow;
-                _ = Task.Run(async () =>
-                {
-                    if (Interlocked.CompareExchange(ref _isSendingDiagnostics, 1, 0) != 0)
-                    {
-                        return;
-                    }
-
-                    try
-                    {
-                        (bool ok, _) = await SendDiagnosticReportCoreAsync("auto", null).ConfigureAwait(false);
-                        if (ok)
-                        {
-                            EnqueueFrameworkAction(() =>
-                            {
-                                PrintChat("[Media Player] An error report was sent automatically to help fix a recent issue.");
-                                _diagnosticNotifyShown = false;
-                            });
-                        }
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _isSendingDiagnostics, 0);
-                    }
-                });
-                return;
-            }
-
             if (_config.NotifyOnDiagnosticLogs && !_diagnosticNotifyShown)
             {
                 _diagnosticNotifyShown = true;
                 EnqueueFrameworkAction(() => PrintChat(
-                    "[Media Player] Something may have gone wrong. Open Media Player Settings and click Send error report if you need help."));
+                    "[Media Player] Something may have gone wrong. Open Media Player Settings and click Export error log if you need help."));
             }
         }
 
@@ -734,7 +598,6 @@ namespace XivMediaPlayer
                 MarkConfigDirty();
             }
             InitializeLocalization();
-            RefreshDiagnosticReportEligibility();
 
             // Debug: per-second drawing log, only when ticked in Settings → Advanced (off by default).
             _drawDebugLogDir = configDir;
