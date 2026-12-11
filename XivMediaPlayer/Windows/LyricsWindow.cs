@@ -453,6 +453,8 @@ namespace XivMediaPlayer.Windows
             {
                 using (PushFont(_uiFont))
                     controlsHeight = 6f + ImGui.GetTextLineHeightWithSpacing() + ImGui.GetFrameHeightWithSpacing() + 4f;
+                // Row 2 wraps onto more lines in a narrow box: use the height the controls really took last frame.
+                if (_controlsHeight > controlsHeight) controlsHeight = _controlsHeight;
             }
             float viewTop = winPos.Y + padding + controlsHeight;
             float viewBottom = winPos.Y + winSize.Y - padding;
@@ -582,17 +584,90 @@ namespace XivMediaPlayer.Windows
             if (lyrics.Status == LyricsStatus.Found && lyrics.Credits.Count > 0)
                 DrawCredits(lyrics.Credits, left, grey);
 
-            // Row 2: [Source or captions ▾] [One line | Full transcript] [Auto-scroll] [Retry] [Lock] [Settings]
+            // Row 2: [Source or captions ▾] [One line | Full transcript] [Show ▾] [Translate to ▾] [Auto-scroll] [Retry] [Lock] [Settings]
+            // Each item moves to the next line when the box is too narrow for it (fork: NhaUwU).
+            _rowLeft = left;
             ImGui.SetCursorPosX(left);
+            _comboOpen = false;
             if (_isYouTubeMusic) DrawSourceCombo(lyrics);
             else DrawCaptionCombo();
 
-            ImGui.SameLine();
+            NextItem(SmallButtonWidth("One line") + 2f + SmallButtonWidth("Full transcript"));
             if (ViewButton("One line##lyrview", !cfg.LyricsFullView)) SetFullView(false);
             ImGui.SameLine(0f, 2f);
             if (ViewButton("Full transcript##lyrview", cfg.LyricsFullView)) SetFullView(true);
+
+            DrawTranslationControls();
             DrawControlsTail(lyrics);
+
+            _sourceComboOpen = _comboOpen;
+            _controlsHeight = ImGui.GetCursorPosY() + 2f;
         }
+
+        // Show modes, same order and names as Settings → Subtitles → Show.
+        private static readonly string[] ShowModeNames = { "Original + translation", "Original only", "Translation only" };
+
+        /// <summary>[Show ▾] [Translate to ▾] on the hover row: the same settings as Settings → Subtitles.</summary>
+        private void DrawTranslationControls()
+        {
+            var cfg = _plugin.Config;
+            float spacing = ImGui.GetStyle().ItemSpacing.X;
+            float arrow = ImGui.GetFrameHeight() + 16f;
+
+            float showWidth = 0f;
+            foreach (string n in ShowModeNames) showWidth = Math.Max(showWidth, ImGui.CalcTextSize(n).X);
+            showWidth += arrow;
+            NextItem(ImGui.CalcTextSize("Show").X + spacing + showWidth);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Show");
+            ImGui.SameLine();
+            int mode = cfg.GetLyricsDisplayMode();
+            ImGui.SetNextItemWidth(showWidth);
+            if (ImGui.BeginCombo("##lyrshow", ShowModeNames[Math.Clamp(mode, 0, ShowModeNames.Length - 1)]))
+            {
+                _comboOpen = true;
+                for (int i = 0; i < ShowModeNames.Length; i++)
+                {
+                    if (ImGui.Selectable(ShowModeNames[i] + "##lyrshow" + i, i == mode))
+                    {
+                        cfg.LyricsDisplayMode = i;
+                        cfg.Save();
+                    }
+                }
+                ImGui.EndCombo();
+            }
+
+            string code = string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim();
+            float langWidth = Math.Max(150f, ImGui.CalcTextSize(LyricsLanguages.NameOf(code)).X + arrow);
+            NextItem(ImGui.CalcTextSize("Translate to").X + spacing + langWidth);
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Translate to");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(langWidth);
+            if (LanguagePicker.Draw("##lyrlang", ref code, out bool langOpen))
+            {
+                cfg.LyricsTranslateTo = code;
+                cfg.Save();
+            }
+            if (langOpen) _comboOpen = true;
+        }
+
+        private float _rowLeft = 8f;
+        private bool _comboOpen;
+        private float _controlsHeight;
+
+        /// <summary>Instead of SameLine before an item of this width: same line if it fits, else the next line.</summary>
+        private void NextItem(float width, float spacing = -1f)
+        {
+            if (spacing < 0f) spacing = ImGui.GetStyle().ItemSpacing.X;
+            float lastRight = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X;
+            float rowRight = ImGui.GetWindowWidth() - _rowLeft;
+            if (lastRight + spacing + width <= rowRight) ImGui.SameLine(0f, spacing);
+            else ImGui.SetCursorPosX(_rowLeft);
+        }
+
+        private static float SmallButtonWidth(string label) =>
+            ImGui.CalcTextSize(label).X + (ImGui.GetStyle().FramePadding.X * 2f);
 
         /// <summary>YouTube Music links: the lyrics Source dropdown (remembered).</summary>
         private void DrawSourceCombo(TrackLyrics lyrics)
@@ -605,7 +680,7 @@ namespace XivMediaPlayer.Windows
             ImGui.SetNextItemWidth(Math.Max(150f, ImGui.CalcTextSize(comboLabel).X + ImGui.GetFrameHeight() + 16f));
             if (ImGui.BeginCombo("##lyrsource", comboLabel))
             {
-                _sourceComboOpen = true;
+                _comboOpen = true;
                 foreach (LyricsSourceKind kind in LyricsSources.DropdownOrder)
                 {
                     if (ImGui.Selectable(LyricsSources.Name(kind) + "##lyrsrc" + (int)kind, kind == selected))
@@ -615,10 +690,6 @@ namespace XivMediaPlayer.Windows
                     }
                 }
                 ImGui.EndCombo();
-            }
-            else
-            {
-                _sourceComboOpen = false;
             }
         }
 
@@ -630,17 +701,13 @@ namespace XivMediaPlayer.Windows
             if (_captionOptions.Count == 0) ImGui.BeginDisabled();
             if (ImGui.BeginCombo("##lyrcaptions", label))
             {
-                _sourceComboOpen = true;
+                _comboOpen = true;
                 for (int i = 0; i < _captionOptions.Count; i++)
                 {
                     if (ImGui.Selectable(_captionOptions[i].Label + "##lyrcap" + i, i == _captionIndex))
                         _captionIndex = i;
                 }
                 ImGui.EndCombo();
-            }
-            else
-            {
-                _sourceComboOpen = false;
             }
             if (_captionOptions.Count == 0) ImGui.EndDisabled();
         }
@@ -651,16 +718,16 @@ namespace XivMediaPlayer.Windows
             var cfg = _plugin.Config;
             if (cfg.LyricsFullView && lyrics.Status == LyricsStatus.Found && lyrics.IsTimed)
             {
-                ImGui.SameLine();
+                NextItem(ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize("Auto-scroll").X);
                 ImGui.Checkbox("Auto-scroll##lyr", ref _autoScroll);
             }
 
             if (lyrics.Status == LyricsStatus.Error || lyrics.Status == LyricsStatus.NotFound)
             {
-                ImGui.SameLine();
+                NextItem(SmallButtonWidth("Retry"));
                 if (ImGui.SmallButton("Retry##lyr")) _service.Reload();
             }
-            ImGui.SameLine();
+            NextItem(SmallButtonWidth("Lock"));
             if (ImGui.SmallButton("Lock##lyr"))
             {
                 cfg.LyricsLocked = true;
@@ -668,7 +735,7 @@ namespace XivMediaPlayer.Windows
                 cfg.Save();
             }
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lock the box in place and let clicks go through it.\nUnlock in /media → Subtitles.");
-            ImGui.SameLine();
+            NextItem(SmallButtonWidth("Settings"));
             if (ImGui.SmallButton("Settings##lyr")) _plugin.OpenSettingsWindow();
         }
 

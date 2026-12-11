@@ -10,11 +10,16 @@ namespace XivMediaPlayer.Windows
         private static string _search = string.Empty;
 
         /// <summary>Returns true when a language was picked (written to <paramref name="code"/>).</summary>
-        public static bool Draw(string label, ref string code)
+        public static bool Draw(string label, ref string code) => Draw(label, ref code, out _);
+
+        /// <param name="open">True while the language list is open (the subtitle box keeps its controls shown).</param>
+        public static bool Draw(string label, ref string code, out bool open)
         {
             bool picked = false;
+            open = false;
             if (ImGui.BeginCombo(label, LyricsLanguages.NameOf(code)))
             {
+                open = true;
                 if (ImGui.IsWindowAppearing())
                 {
                     _search = string.Empty;
