@@ -113,6 +113,8 @@ jobs:
           $path = './repo.json'
           $json = Get-Content -Raw $path | ConvertFrom-Json
           $json[0].TestingAssemblyVersion = $ver
+          # Dalamud only offers a testing version when this is set (PluginManager.CanUseTesting).
+          $json[0] | Add-Member -NotePropertyName TestingDalamudApiLevel -NotePropertyValue $json[0].DalamudApiLevel -Force
           $json[0].DownloadLinkTesting = "https://github.com/mrbjnb/XivMediaPlayer/releases/download/$tag/XivMediaPlayer.zip"
           $content = ConvertTo-Json @($json) -Depth 10
           set-content -Path $path -Value $content
