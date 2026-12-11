@@ -10,7 +10,6 @@
     "InternalName": "XivMediaPlayer",
     "AssemblyVersion": "0.1.7.9",
     "TestingAssemblyVersion": "0.1.8.0",
-    "TestingDalamudApiLevel": 15,
     "RepoUrl": "https://github.com/mrbjnb/XivMediaPlayer",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
@@ -21,6 +20,7 @@
     "DownloadLinkInstall": "https://github.com/mrbjnb/XivMediaPlayer/releases/download/0.1.7.9/XivMediaPlayer.zip",
     "DownloadLinkTesting": "https://github.com/mrbjnb/XivMediaPlayer/releases/download/testing_0.1.8.0/XivMediaPlayer.zip",
     "DownloadLinkUpdate": "https://github.com/mrbjnb/XivMediaPlayer/releases/download/0.1.7.9/XivMediaPlayer.zip",
-    "IconUrl": ""
+    "IconUrl": "",
+    "TestingDalamudApiLevel": 15
   }
 ]
