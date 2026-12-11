@@ -22,7 +22,7 @@ namespace XivMediaPlayer
             // Register the update command
             _commandManager.AddHandler(_commandName, new CommandInfo(OnCommand)
             {
-                HelpMessage = "Manually check and update dependencies for XivMediaPlayer"
+                HelpMessage = "Manually check and update dependencies for XIVMediaPlayer"
             });
         }
 

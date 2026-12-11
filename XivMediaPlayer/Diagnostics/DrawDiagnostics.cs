@@ -85,7 +85,7 @@ namespace XivMediaPlayer.Diagnostics
                 _path = Path.Combine(configDir, $"draw-diag-{DateTime.Now:yyyyMMdd-HHmmss}.log");
                 var stream = new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
                 _writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = false };
-                WriteLine($"# XivMediaPlayer draw diagnostics, plugin {pluginVersion}, started {DateTime.Now:yyyy-MM-dd HH:mm:ss}, UTC offset {TimeZoneInfo.Local.GetUtcOffset(DateTime.Now)}");
+                WriteLine($"# XIVMediaPlayer draw diagnostics, plugin {pluginVersion}, started {DateTime.Now:yyyy-MM-dd HH:mm:ss}, UTC offset {TimeZoneInfo.Local.GetUtcOffset(DateTime.Now)}");
                 WriteLine($"# config: {configSummary}");
                 WriteLine("# One line per second. Keys: see 'Video flickering on world screens' in the fix notes.");
                 Flush();

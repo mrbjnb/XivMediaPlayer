@@ -1,4 +1,4 @@
-# XivMediaPlayer (modified by NhaUwU)
+# XIVMediaPlayer (modified by NhaUwU)
 
 Original project by Sebane1: https://github.com/Sebane1/XivMediaPlayer
 

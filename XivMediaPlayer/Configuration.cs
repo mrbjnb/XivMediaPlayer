@@ -192,6 +192,9 @@ namespace XivMediaPlayer
         /// <summary>Lyrics box view: false = One line (synced), true = Full lyrics. Remembered.</summary>
         public bool LyricsFullView { get; set; } = false;
 
+        /// <summary>Settings → Subtitles → "Debug log": the subtitle code logs every step (SubtitlesDebug). Off by default.</summary>
+        public bool SubtitlesDebugLog { get; set; } = false;
+
         /// <summary>Lyrics font size in the Full lyrics view, px. 0 = 80% of <see cref="LyricsFontSizePx"/> (One line).</summary>
         public int LyricsFullFontSizePx { get; set; } = 0;
 

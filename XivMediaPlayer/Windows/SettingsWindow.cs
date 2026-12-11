@@ -631,6 +631,32 @@ namespace XivMediaPlayer.Windows
                 }
             }
 
+            // Subtitles debug log (fork: NhaUwU): only subtitle lines, separate from Advanced → Export error log.
+            ImGui.Spacing();
+            ImGui.Separator();
+            bool debugLog = cfg.SubtitlesDebugLog;
+            if (ImGui.Checkbox(Localize("Debug log") + "##subsdebug", ref debugLog))
+            {
+                cfg.SubtitlesDebugLog = debugLog;
+                cfg.Save();
+                XivMediaPlayer.Lyrics.SubtitlesDebug.Enabled = debugLog;
+                if (debugLog) _plugin.LyricsWindow.RestartDebugLog();
+            }
+            if (debugLog)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button(Localize("Export subtitles log")))
+                {
+                    _fileDialog.SaveFileDialog(Localize("Export subtitles log"), ".txt", $"XIVMediaPlayer-subtitles-{DateTime.Now:yyyy-MM-dd}", ".txt",
+                        (ok, path) =>
+                        {
+                            if (!ok) return;
+                            var (saved, message) = _plugin.ExportSubtitlesLog(path);
+                            if (saved) _plugin.PrintChat("[Media Player] Subtitles log saved: " + message);
+                            else _plugin.PrintErrorChat("[Media Player] Could not save the subtitles log: " + message);
+                        });
+                }
+            }
         }
 
         private void DrawAdvancedTab()
@@ -793,7 +819,7 @@ namespace XivMediaPlayer.Windows
             // Saves the XivMediaPlayer warnings/errors to a file the user picks (fork: nothing is uploaded).
             if (ImGui.Button(Localize("Export error log")))
             {
-                _fileDialog.SaveFileDialog(Localize("Export error log"), ".txt", $"XivMediaPlayer-errors-{DateTime.Now:yyyy-MM-dd}", ".txt",
+                _fileDialog.SaveFileDialog(Localize("Export error log"), ".txt", $"XIVMediaPlayer-errors-{DateTime.Now:yyyy-MM-dd}", ".txt",
                     (ok, path) =>
                     {
                         if (!ok) return;
