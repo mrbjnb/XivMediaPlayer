@@ -273,10 +273,12 @@ namespace XivMediaPlayer.Windows {
         roomTvs.Add(_plugin.CurrentTvPlacement);
       }
 
-      var roomBanners = _plugin.RoomBannerPlacements
-        .Where(b => b.LocationKey == locationKey)
-        .OrderBy(b => b.LastUpdated)
-        .ToList();
+      var roomBanners = Networking.ServerFeatures.Banners
+        ? _plugin.RoomBannerPlacements
+          .Where(b => b.LocationKey == locationKey)
+          .OrderBy(b => b.LastUpdated)
+          .ToList()
+        : new System.Collections.Generic.List<BannerPlacement>();
 
       bool editingBanner = _plugin.IsBannerEditActive();
       string currentTvId = _plugin.CurrentTvPlacement?.Id ?? string.Empty;
@@ -286,7 +288,7 @@ namespace XivMediaPlayer.Windows {
       ImGui.Separator();
 
       if (roomTvs.Count == 0 && roomBanners.Count == 0) {
-        ImGui.TextWrapped(Localize("No screens or banners yet."));
+        ImGui.TextWrapped(Localize(Networking.ServerFeatures.Banners ? "No screens or banners yet." : "No screens yet."));
         ImGui.Spacing();
       } else {
         if (roomTvs.Count > 0) {
@@ -326,7 +328,7 @@ namespace XivMediaPlayer.Windows {
       if (ImGui.Button(Localize("+ Screen"), new Vector2(-1, 0))) {
         RegisterAdditionalTvAsync(locationKey);
       }
-      if (ImGui.Button(Localize("+ Banner"), new Vector2(-1, 0))) {
+      if (Networking.ServerFeatures.Banners && ImGui.Button(Localize("+ Banner"), new Vector2(-1, 0))) {
         RegisterAdditionalBannerAsync(locationKey);
       }
 
@@ -1291,7 +1293,8 @@ namespace XivMediaPlayer.Windows {
 
     private void DrawCoOwnersSection(string locationKey)
     {
-      if (_plugin.DiscordAuthClient != null && _plugin.DiscordAuthClient.IsLoggedIn)
+      // Co-owners need Discord login, which this fork's server does not have.
+      if (Networking.ServerFeatures.DiscordLogin && _plugin.DiscordAuthClient != null && _plugin.DiscordAuthClient.IsLoggedIn)
       {
         ImGui.Spacing();
         ImGui.TextColored(new Vector4(0.7f, 0.9f, 1f, 1f), Localize("Co-Owners"));

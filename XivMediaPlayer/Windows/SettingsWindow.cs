@@ -54,12 +54,12 @@ namespace XivMediaPlayer.Windows
                     DrawSourcesTab();
                     ImGui.EndTabItem();
                 }
-                if (ImGui.BeginTabItem(Localize("Discord")))
+                if (Networking.ServerFeatures.DiscordLogin && ImGui.BeginTabItem(Localize("Discord")))
                 {
                     DrawDiscordTab();
                     ImGui.EndTabItem();
                 }
-                if (ImGui.BeginTabItem(Localize("Watch Parties")))
+                if (Networking.ServerFeatures.WatchPartyEvents && ImGui.BeginTabItem(Localize("Watch Parties")))
                 {
                     ImGui.TextUnformatted("Open the Watch Party community directory to browse or host events:");
                     if (ImGui.Button(Localize("Open Watch Party Directory")))

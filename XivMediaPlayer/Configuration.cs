@@ -307,9 +307,10 @@ namespace XivMediaPlayer
         {
             get
             {
-                if (_serverUrl == "http://24.77.70.65:5000")
+                // The original server's addresses: this fork uses its own server instead.
+                if (_serverUrl == "http://24.77.70.65:5000" || _serverUrl == "http://50.70.102.177:5000")
                 {
-                    _serverUrl = "http://50.70.102.177:5000";
+                    _serverUrl = Networking.ServerFeatures.DefaultServerUrl;
                 }
 
                 return _serverUrl;
@@ -494,7 +495,7 @@ namespace XivMediaPlayer
 
 
         private int _saveInProgress;
-        private string _serverUrl = "http://50.70.102.177:5000";
+        private string _serverUrl = Networking.ServerFeatures.DefaultServerUrl;
 
         private static void CleanupStaleTempFiles(IDalamudPluginInterface pi)
 

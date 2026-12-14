@@ -437,11 +437,14 @@ namespace XivMediaPlayer
             });
 
             _commandManager.RemoveHandler("/watchparty");
-            _commandManager.AddHandler("/watchparty", new Dalamud.Game.Command.CommandInfo((cmd, args) => ToggleWatchPartyWindow())
+            if (Networking.ServerFeatures.WatchPartyEvents)
             {
-                HelpMessage = "Open the Watch Party community directory",
-                ShowInHelp = true,
-            });
+                _commandManager.AddHandler("/watchparty", new Dalamud.Game.Command.CommandInfo((cmd, args) => ToggleWatchPartyWindow())
+                {
+                    HelpMessage = "Open the Watch Party community directory",
+                    ShowInHelp = true,
+                });
+            }
         }
 
         private void InitializeLocalization()
@@ -678,7 +681,8 @@ namespace XivMediaPlayer
             _worldRenderer = new WorldVideoRenderer(_config.WorldScreen, _gameGui);
 
             ServerClient = new Networking.ServerClient(_config.ServerUrl, _pluginLog);
-            if (!string.IsNullOrEmpty(_config.DiscordSessionToken))
+            // Discord login is off on this fork's server: never send an old Discord session token to it.
+            if (Networking.ServerFeatures.DiscordLogin && !string.IsNullOrEmpty(_config.DiscordSessionToken))
             {
                 ServerClient.SetDiscordSessionToken(_config.DiscordSessionToken);
             }
@@ -691,7 +695,7 @@ namespace XivMediaPlayer
                 {
                     ServerClient?.Dispose();
                     ServerClient = new Networking.ServerClient(_config.ServerUrl, _pluginLog);
-                    if (!string.IsNullOrEmpty(_config.DiscordSessionToken))
+                    if (Networking.ServerFeatures.DiscordLogin && !string.IsNullOrEmpty(_config.DiscordSessionToken))
                     {
                         ServerClient.SetDiscordSessionToken(_config.DiscordSessionToken);
                     }
@@ -3481,7 +3485,7 @@ namespace XivMediaPlayer
 
         internal async Task SyncAllRoomBannersAsync(string locationKey)
         {
-            if (string.IsNullOrEmpty(locationKey)) return;
+            if (!Networking.ServerFeatures.Banners || string.IsNullOrEmpty(locationKey)) return;
 
             ApplyWorkingTransformToCurrentSelection();
             var banners = _roomBannerPlacements
@@ -3945,7 +3949,7 @@ namespace XivMediaPlayer
                     var payload = CopyTvPlacementForSync(tv);
                     await ServerClient.RegisterTvAsync(locationKey, payload, create: false);
                 }
-                else if (banner != null)
+                else if (banner != null && Networking.ServerFeatures.Banners)
                 {
                     await ServerClient.RegisterBannerAsync(locationKey, banner);
                 }
@@ -4100,8 +4104,13 @@ namespace XivMediaPlayer
 
             var serverRoomTvs = roomTvs.Where(IsValidTvPlacement).ToList();
 
-            var venueSettings = await ServerClient.GetVenueSettingsAsync(primaryKey);
-            var banners = await ServerClient.GetBannersForRoomAsync(primaryKey);
+            // Venue settings and banners are not on this fork's server: skip those requests.
+            var venueSettings = Networking.ServerFeatures.VenueSettings
+                ? await ServerClient.GetVenueSettingsAsync(primaryKey)
+                : null;
+            var banners = Networking.ServerFeatures.Banners
+                ? await ServerClient.GetBannersForRoomAsync(primaryKey)
+                : new List<BannerPlacement>();
 
             var roomTvsSnapshot = serverRoomTvs.ToList();
             var serverBannersSnapshot = banners.ToList();
@@ -5972,6 +5981,7 @@ namespace XivMediaPlayer
 
         public void ToggleWatchPartyWindow()
         {
+            if (!Networking.ServerFeatures.WatchPartyEvents) return;
             _watchPartyWindow.Toggle();
         }
 
