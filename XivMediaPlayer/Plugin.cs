@@ -29,7 +29,7 @@ using System.Collections.Concurrent;
 
 namespace XivMediaPlayer
 {
-    public sealed class Plugin : IDalamudPlugin
+    public sealed partial class Plugin : IDalamudPlugin
     {
         public string Name => Translate("XIV Media Player");
 
@@ -1031,28 +1031,12 @@ namespace XivMediaPlayer
                 }
             }
 
-            // Sync Polling Loop
+            // Live media sync (fork: NhaUwU): connection, server messages, waiting/start, host ticks every 2 s.
+            UpdateRoomSync();
+
+            // Sync Polling Loop (TV placements only; media sync is live now)
             if (IsMediaSyncLocation(LocationKey))
             {
-                bool isMediaOwner = _isLocalDj;
-
-                // Only push if actively playing or loading.
-                // Paused media should continue pushing so clients don't think the DJ crashed.
-                if (isMediaOwner && ((_mediaManager?.ActiveStream != null) || !string.IsNullOrEmpty(_lastStreamURL)))
-                {
-                    if ((DateTime.UtcNow - _lastServerSyncPush).TotalSeconds >= 5)
-                    {
-                        _lastServerSyncPush = DateTime.UtcNow;
-                        _pluginLog.Information($"[Social] Executing PushMediaToServerAsync. ActiveStream Time: {_mediaManager?.ActiveStream?.Time ?? 0}");
-                        _ = PushMediaToServerAsync(isBackgroundSync: true);
-                    }
-                }
-                else if ((DateTime.UtcNow - _lastServerSyncPush).TotalSeconds >= 5)
-                {
-                    _lastServerSyncPush = DateTime.UtcNow;
-                    _pluginLog.Information($"[Social] Skipping Push. isMediaOwner={isMediaOwner} ({_currentMediaOwnerId} vs {_config.OwnerId}), ActiveStream={_mediaManager?.ActiveStream != null}");
-                }
-
                 // Polling interval.
                 // Facilitates DJ handoff on media change.
                 if (!_hasFetchedServerTime)
@@ -1750,7 +1734,9 @@ namespace XivMediaPlayer
         /// <summary>
         /// True while yt-dlp is resolving or VLC has not produced the first video frame yet.
         /// </summary>
-        public bool IsMediaLoading => ComputeIsMediaLoading();
+        // Friends also see the TV's loading screen while the room waits for everyone (fork: NhaUwU).
+        // ComputeIsMediaLoading runs first: it also marks the first rendered frame.
+        public bool IsMediaLoading => ComputeIsMediaLoading() || IsRoomWaitingScreenShown;
 
         private string _cachedMediaLoadingMessage = string.Empty;
         private long _cachedMediaLoadingMessageTick;
@@ -1914,6 +1900,11 @@ namespace XivMediaPlayer
 
         private string BuildMediaLoadingMessage()
         {
+            if (IsRoomWaitingScreenShown)
+            {
+                return Translate("Waiting for everyone to load");
+            }
+
             if (_mediaManager?.ActiveStream?.IsPendingResumeSeek == true)
             {
                 return Translate("Buffering to resume position...");
@@ -4074,10 +4065,7 @@ namespace XivMediaPlayer
             string primaryKey = GetLocationKey();
             if (!IsMediaSyncLocation(primaryKey)) return;
 
-            // Playback timecode is independent of TV placements, venue settings,
-            // and banners. Start its poll immediately so a slow or failed
-            // placement request cannot delay (or prevent) drift correction.
-            Task mediaSyncTask = FetchMediaFromServerAsync(primaryKey);
+            // Media sync no longer polls here: it arrives live over the room connection (PluginRoomSync.cs).
 
             var tvs = await ServerClient.GetTvsBatchAsync(keys);
             var nearbySnapshot = tvs?.Where(t => t != null).ToList() ?? new List<TvPlacement>();
@@ -4224,8 +4212,6 @@ namespace XivMediaPlayer
                     _screenSettingsWindow?.SyncFromTransform();
                 }
             });
-
-            await mediaSyncTask;
         }
 
         /// <summary>
@@ -4453,128 +4439,46 @@ namespace XivMediaPlayer
             }
         }
 
-        public async Task PushMediaToServerAsync(bool isBackgroundSync, long? overrideTimeMs = null)
+        public Task PushMediaToServerAsync(bool isBackgroundSync, long? overrideTimeMs = null)
         {
+            // Fork (NhaUwU): media sync goes over the live room connection now (PluginRoomSync.cs),
+            // not the original server's HTTP /media routes.
             var key = CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
-            
+            if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key)) return Task.CompletedTask;
+
             var activeStream = _mediaManager?.ActiveStream;
             string lastUrl = CleanUrl(_lastStreamURL ?? "");
             string soundPath = activeStream?.SoundPath ?? "";
             // Never let local StreamProxy URLs (e.g. http://127.0.0.1:xxxxx/stream.m3u8?sid=...) leak as fallback
             if (soundPath.Contains("127.0.0.1")) soundPath = "";
             long activeTime = overrideTimeMs ?? (long)(activeStream?.Time ?? 0);
-            bool isIntentionallyPaused = _isIntentionallyPaused;
             var mediaQueueArray = _mediaQueue.ToArray();
-            var duration = _currentMediaDurationMs;
 
-            await Task.Run(async () =>
+            // Don't share local files or local StreamProxy URLs
+            if (!string.IsNullOrEmpty(lastUrl) && !lastUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtmp", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
+            if (!string.IsNullOrEmpty(lastUrl) && lastUrl.Contains("127.0.0.1")) return Task.CompletedTask;
+            if (isBackgroundSync && string.IsNullOrEmpty(lastUrl) && string.IsNullOrEmpty(soundPath) && !_isResolvingMedia) return Task.CompletedTask;
+
+            string currentUrl = !string.IsNullOrEmpty(lastUrl) ? lastUrl : soundPath;
+
+            // Update local config immediately so we don't lose our place if we crash or the server is unavailable
+            var state = new RoomMediaState
             {
-                _pluginLog.Information($"[Sync] PushMediaToServerAsync invoked. Key: {key}");
-                _pluginLog.Information($"[Sync] Attempting to push media to server for key: {key}");
-                if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key))
-                {
-                    _pluginLog.Information($"[Sync] Aborting push because key is invalid.");
-                    return;
-                }
+                CurrentUrl = currentUrl,
+                TimecodeMs = activeTime,
+                Playlist = new List<string>(mediaQueueArray)
+            };
+            if (!_config.RoomMediaStates.TryGetValue(key, out var existingState)
+                || !RoomMediaStatesEqual(existingState, state))
+            {
+                _config.RoomMediaStates[key] = state;
+                MarkConfigDirty();
+            }
 
-                // Don't push local files
-                if (!string.IsNullOrEmpty(lastUrl) && !lastUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtmp", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase)) return;
-                
-                // Don't push local StreamProxy URLs to the sync server
-                if (!string.IsNullOrEmpty(lastUrl) && lastUrl.Contains("127.0.0.1")) return;
-                
-                // Only return early if we are doing a background sync and have nothing to push.
-                // If it's a foreground sync (e.g. user pressed stop, or video finished), we push the empty state.
-                if (isBackgroundSync && string.IsNullOrEmpty(lastUrl) && string.IsNullOrEmpty(soundPath) && !_isResolvingMedia) return;
-
-                var sync = new Networking.Models.RoomMediaStateSync
-                {
-                    LocationKey = key,
-                    CurrentUrl = !string.IsNullOrEmpty(lastUrl) ? lastUrl : soundPath,
-                    TimecodeMs = activeTime,
-                    // Only push "Paused" if the DJ explicitly pressed the pause button!
-                    // Otherwise, random network buffering on the DJ's client will accidentally force-pause the entire room!
-                    IsPlaying = !isIntentionallyPaused,
-                    OwnerId = _config.OwnerId,
-                    PlaylistJson = System.Text.Json.JsonSerializer.Serialize(mediaQueueArray),
-                    BypassLock = IsHousingMenuOpen || key.StartsWith("zone_"),
-                    DurationMs = duration,
-                    IsBackgroundSync = isBackgroundSync
-                };
-
-                // Update local config immediately so we don't lose our place if we crash or the server is unavailable
-                var state = new RoomMediaState
-                {
-                    CurrentUrl = sync.CurrentUrl,
-                    TimecodeMs = sync.TimecodeMs,
-                    Playlist = new List<string>(mediaQueueArray)
-                };
-                if (!_config.RoomMediaStates.TryGetValue(key, out var existingState)
-                    || !RoomMediaStatesEqual(existingState, state))
-                {
-                    _config.RoomMediaStates[key] = state;
-                    MarkConfigDirty();
-                }
-
-                try
-                {
-                    await ServerClient.UpdateMediaStateAsync(key, sync);
-                    _currentMediaOwnerId = _config.OwnerId;
-
-                    // If we successfully pushed a foreground sync, we are definitely the DJ now.
-                    if (!isBackgroundSync)
-                    {
-                        PrintVerbose("[Media Player] Server push successful!");
-                        _isLocalDj = true;
-                        _currentMediaOwnerId = _config.OwnerId;
-                    }
-                    ClearLocalPlaybackSyncProtection();
-                    _pluginLog.Information($"[Sync] Payload successfully pushed to server.");
-                }
-                catch (InvalidOperationException)
-                {
-                    // We were deposed as the DJ!
-                    _isLocalDj = false;
-                    _currentMediaOwnerId = "";
-                    await FetchMediaFromServerAsync();
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    _isLocalDj = false;
-                    _currentMediaOwnerId = "";
-                    PrintErrorChat("[Media Player] Cannot share media: The TV in this room is locked by its owner.");
-                    MarkLocalPlaybackSyncProtected(lastUrl);
-                    await FetchMediaFromServerAsync();
-                }
-                catch (ArgumentException ex)
-                {
-                    _isLocalDj = false; // Strip DJ status so background sync stops spamming the server
-                    _currentMediaOwnerId = "";
-                    MarkLocalPlaybackSyncProtected(lastUrl);
-
-                    if (IsPlayerAlone())
-                    {
-                        PrintChatFormat("[Media Player] {0} (Playing locally only since you are alone).", ex.Message);
-                    }
-                    else
-                    {
-                        PrintErrorChatFormat("[Media Player] {0} Cannot share video because others are around.", ex.Message);
-                        await FetchMediaFromServerAsync();
-                    }
-                }
-                catch (HttpRequestException ex)
-                {
-                    _pluginLog.Warning(ex, "[Sync] Server connection failed.");
-                    if (!isBackgroundSync)
-                    {
-                        PrintErrorChat("[Media Player] Cannot connect to sync server. It may be offline.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _pluginLog.Error(ex, "[Sync] Failed to push media state to server.");
-                }
-            });
+            SendRoomSyncControl(key, currentUrl, activeTime, _isIntentionallyPaused,
+                System.Text.Json.JsonSerializer.Serialize(mediaQueueArray), _currentMediaDurationMs,
+                isBackgroundSync, isSeek: overrideTimeMs.HasValue);
+            return Task.CompletedTask;
         }
 
         private async Task FetchServerTimeAsync()
@@ -4589,189 +4493,11 @@ namespace XivMediaPlayer
             }
         }
 
-        public async Task FetchMediaFromServerAsync(string? locationKey = null)
+        public Task FetchMediaFromServerAsync(string? locationKey = null)
         {
-            var key = locationKey ?? CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
-            _pluginLog.Information($"[Sync] FetchMediaFromServerAsync invoked. Key: {key}");
-            if (string.IsNullOrEmpty(key)) return;
-            if (!IsMediaSyncLocation(key)) return;
-
-            var sync = await ServerClient.GetMediaStateAsync(key);
-            if (sync == null || string.IsNullOrEmpty(sync.CurrentUrl)) return;
-
-            _lastServerMediaStateLocationKey = key;
-            _currentMediaOwnerId = sync.OwnerId;
-
-            if (_isLocalDj)
-            {
-                // Media change events override DJ status. If someone else changed the URL, step down!
-                if (sync.OwnerId != _config.OwnerId && sync.CurrentUrl != _lastStreamURL)
-                {
-                    _pluginLog.Information($"[Social] Another player entered in new media! Stepping down as DJ.");
-                    _isLocalDj = false;
-                }
-                else
-                {
-                    return;
-                }
-            }
-
-            int realPlayerCount = _cachedRealPlayerCount;
-            bool isRoomEmpty = realPlayerCount <= 1; // 1 means only we are here
-
-            _pluginLog.Information($"[Social] Reclaim Check: RealPlayers={realPlayerCount}, isRoomEmpty={isRoomEmpty}, Owner={sync.OwnerId}=={_config.OwnerId}, LocalStateFound={_config.RoomMediaStates.TryGetValue(key, out var localState)}, CurrentUrl={localState?.CurrentUrl}=={sync.CurrentUrl}");
-
-            if (isRoomEmpty && sync.OwnerId == _config.OwnerId && localState != null && localState.CurrentUrl == sync.CurrentUrl)
-            {
-                _pluginLog.Information("[Social] Reclaiming DJ status and trusting local timecode over server state. The room was empty.");
-                _isLocalDj = true;
-                return;
-            }
-
-            // Use the DataAgeMs calculated purely by the server to completely eliminate client clock drift issues!
-            // We only add the age if the video is currently playing.
-            var targetTimeMs = sync.IsPlaying ? sync.TimecodeMs + (long)sync.DataAgeMs : sync.TimecodeMs;
-
-            if (sync.DurationMs.HasValue && sync.DurationMs.Value > 0)
-            {
-                // If the DJ left without pausing, the server assumes it's still playing infinitely.
-                // Cap the target time to just before the end so VLC naturally triggers EndReached instead of silently failing and restarting!
-                if (targetTimeMs >= sync.DurationMs.Value)
-                {
-                    targetTimeMs = (long)sync.DurationMs.Value - 500;
-                    if (targetTimeMs < 0) targetTimeMs = 0;
-                }
-            }
-
-            _pluginLog.Information($"[Social] Fetched media sync: Server TimecodeMs={sync.TimecodeMs}, DataAgeMs={sync.DataAgeMs}. Calculated TargetTimeMs={targetTimeMs}.");
-
-            // Update local config
-            var state = new RoomMediaState
-            {
-                CurrentUrl = sync.CurrentUrl,
-                TimecodeMs = targetTimeMs,
-                Playlist = new List<string>(System.Text.Json.JsonSerializer.Deserialize<string[]>(sync.PlaylistJson) ?? Array.Empty<string>())
-            };
-            _config.RoomMediaStates[key] = state;
-            _config.Save();
-
-            // Actually play it if it's different or out of sync
-            if (_mediaManager != null && _mediaManager.IsFFmpegPlaying)
-            {
-                return; // NEVER interrupt a local FFmpeg stream with a server sync!
-            }
-            if (_isResolvingMedia)
-            {
-                _serverSyncDeferredDuringResolution = true;
-                _pluginLog.Information("[Social] Deferring server timecode sync until media resolution completes.");
-                return;
-            }
-
-            var activeStream = _mediaManager?.ActiveStream;
-            // A VLC Ended state is not a media identity change. Treating it as
-            // one made every periodic poll restart the same URL indefinitely
-            // for sources whose demuxer reports Ended early. URL changes (or a
-            // missing local stream) still trigger a new load.
-            bool isDifferentUrl = activeStream == null
-                || (!string.IsNullOrEmpty(_lastStreamURL)
-                    && !string.Equals(CleanUrl(_lastStreamURL), CleanUrl(sync.CurrentUrl), StringComparison.Ordinal));
-            // Only sync VODs. Live streams cannot be reliably timecode-synced.
-            // Do not probe or correct a non-seekable source's clock. VLC can
-            // report timestamp-conversion errors for those probes, and a sync
-            // correction must never reopen the stream on the 10-second poll.
-            bool isOutofSync = !_lastStreamIsLive
-                && activeStream?.IsTimecodeSeekable == true
-                && Math.Abs(activeStream.Time - targetTimeMs) > 2500;
-            bool localIsPlaying = activeStream != null && activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing;
-
-            if (isDifferentUrl)
-            {
-                if (IsLocalPlaybackSyncProtected() && localIsPlaying)
-                {
-                    _pluginLog.Information("[Social] Ignoring server media change because local playback is sync-protected (room share failed).");
-                }
-                else
-                {
-                    _pluginLog.Information($"[Social] Syncing NEW media from server: {sync.CurrentUrl} at {targetTimeMs}ms (Playing: {sync.IsPlaying})");
-                    EnqueueFrameworkAction(() =>
-                    {
-                        if (!HasActiveWorldScreens())
-                        {
-                            StopMediaIfNoPlayableTarget();
-                            return;
-                        }
-
-                        PrintVerbose("[Media Player] Server Sync: Now playing media loaded by the room owner.");
-
-                        _mediaQueue.Clear();
-                        foreach (var url in state.Playlist) _mediaQueue.Enqueue(url);
-
-                        if (_playerObject != null)
-                        {
-                            // Starts the stream. If sync.IsPlaying is false, we should pause it immediately after it loads...
-                            // But yt-dlp might take a while, so we just let it start and the next poll will poll it.
-                            PlayRouted(state.CurrentUrl, CurrentAudioSource, (int)targetTimeMs, isAutoSync: true);
-                        }
-                    });
-                }
-            }
-            else if (activeStream != null)
-            {
-                if (isOutofSync)
-                {
-                    if (IsLocalPlaybackSyncProtected())
-                    {
-                        _pluginLog.Information("[Social] Ignoring timecode sync because local playback is sync-protected (room share failed).");
-                    }
-                    // If the server is paused, and the data is old, ignore timecode sync!
-                    else if (!sync.IsPlaying && sync.DataAgeMs >= 15000 && localIsPlaying)
-                    {
-                        _pluginLog.Information("[Social] Ignoring timecode sync because server is paused and data is stale.");
-                    }
-                    else
-                    {
-                        _pluginLog.Information($"[Social] Adjusting timecode to sync with server. Local Time: {activeStream.Time}ms | Target Time: {targetTimeMs}ms");
-                        SeekToMs((long)targetTimeMs, syncToServer: false, userInitiated: false);
-                    }
-                }
-
-                if (!_lastStreamIsLive)
-                {
-                    if (sync.IsPlaying && !localIsPlaying)
-                    {
-                        _pluginLog.Information($"[Social] Server says play, but we are paused. Resuming.");
-                        activeStream.Resume();
-                    }
-                    else if (!sync.IsPlaying && localIsPlaying)
-                    {
-                        bool isNewlyLoaded = (DateTime.UtcNow - _lastUrlLoadTime).TotalSeconds < 20;
-                        bool serverAndLocalAligned = Math.Abs(activeStream.Time - sync.TimecodeMs) <= 2500;
-
-                        // Check sync staleness or new stream status
-                        if (!serverAndLocalAligned)
-                        {
-                            _pluginLog.Information(
-                                $"[Social] Ignoring server pause because timecodes differ (local={activeStream.Time}ms, server={sync.TimecodeMs}ms). Likely stale server state while DJ plays locally.");
-                        }
-                        else if (sync.DataAgeMs < 15000 || isNewlyLoaded)
-                        {
-                            if (IsLocalPlaybackSyncProtected())
-                            {
-                                _pluginLog.Information($"[Social] Ignoring server pause because local playback is sync-protected (NewlyLoaded: {isNewlyLoaded}).");
-                            }
-                            else
-                            {
-                                _pluginLog.Information($"[Social] Server says paused (NewlyLoaded: {isNewlyLoaded}). Pausing.");
-                                activeStream.Pause();
-                            }
-                        }
-                        else
-                        {
-                            _pluginLog.Information($"[Social] Server says paused, but it is {sync.DataAgeMs}ms old. Ignoring.");
-                        }
-                    }
-                }
-            }
+            // Fork (NhaUwU): the room's media state arrives live; just ask the server to send it again.
+            EnqueueFrameworkAction(RequestRoomSyncState);
+            return Task.CompletedTask;
         }
 
         /// <summary>
@@ -5084,6 +4810,7 @@ namespace XivMediaPlayer
         private unsafe void OnDraw()
         {
             Diagnostics.DrawDiagnostics.BeginDraw();
+            DrawRoomSyncHeadIcons();
             if (_worldRenderer != null) _worldRenderer.UseDepthOcclusion = _config.DepthOcclusionEnabled;
 
             // The object-table scan allocates a string per object; once a second is plenty
@@ -6747,8 +6474,19 @@ namespace XivMediaPlayer
                     return;
                 }
 
-                activeStream.Resume();
-                _isIntentionallyPaused = false;
+                if (ShouldDeferHostResumeToRoom())
+                {
+                    // Host pressed Play while the room waits or is paused: everyone starts together
+                    // at the server's start time instead of the host starting alone (fork: NhaUwU).
+                    _isIntentionallyPaused = false;
+                    _roomPausedByRoom = true;
+                }
+                else
+                {
+                    activeStream.Resume();
+                    _isIntentionallyPaused = false;
+                    OnLocalResumeForRoomSync();
+                }
             }
 
             if (_isLocalDj)
@@ -6971,6 +6709,7 @@ namespace XivMediaPlayer
             if (_disposed) return;
             _disposed = true;
             Diagnostics.DrawDiagnostics.Stop();
+            DisconnectRoomSync();
 
             try
             {

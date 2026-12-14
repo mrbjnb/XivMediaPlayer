@@ -1,0 +1,641 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using XivMediaPlayer.Networking;
+using XivMediaPlayer.Networking.Models;
+
+namespace XivMediaPlayer
+{
+    /// <summary>
+    /// Live watch-together sync with this fork's own server (fork: NhaUwU).
+    /// - A pasted link: everyone loads it paused; it starts by itself for everyone once all have loaded,
+    ///   or when the host presses Play. Friends see "Waiting for everyone to load" on the TV;
+    ///   only the host sees a status icon above each friend's head.
+    /// - While playing: the host sends its position every 2 s; friends jump when more than 1 s off.
+    /// Protocol: PROTOCOL.md in github.com/mrbjnb/XivMediaPlayer-Server.
+    /// </summary>
+    public sealed partial class Plugin
+    {
+        private const long RoomSyncJumpThresholdMs = 1000;
+        private static readonly TimeSpan RoomSyncTickInterval = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan RoomSyncLoadTimeout = TimeSpan.FromSeconds(60);
+        private const float RoomSyncHeadIconHeight = 2.1f;
+
+        private RoomSyncClient? _roomSync;
+        private string _roomSyncServerUrl = string.Empty;
+        private RoomSyncMessage? _roomState;
+        private List<RoomSyncMember> _roomMembers = new();
+        private int _roomMembersLoadId;
+        /// <summary>The load we are still loading locally (0 = none).</summary>
+        private int _roomPendingLoadId;
+        private DateTime _roomPendingLoadSince;
+        /// <summary>The last load we reported as loaded/failed.</summary>
+        private int _roomReportedLoadId;
+        /// <summary>Paused until the room's start time (state.AtServerMs).</summary>
+        private bool _roomStartPending;
+        /// <summary>We paused because of the room (not the user), so the room may start us again.</summary>
+        private bool _roomPausedByRoom;
+        private DateTime _roomLastTick = DateTime.MinValue;
+
+        private bool IsRoomHost => _roomState != null
+            && !string.IsNullOrEmpty(_roomState.HostOwnerId)
+            && _roomState.HostOwnerId == _config.OwnerId;
+
+        /// <summary>Friends (not the host) see the waiting screen on the TV while the room waits.</summary>
+        private bool IsRoomWaitingScreenShown => _roomSync != null
+            && _roomState != null
+            && _roomState.Phase == "waiting"
+            && !IsRoomHost
+            && !string.IsNullOrEmpty(_roomState.Url);
+
+        // ---------- connection ----------
+
+        private void UpdateRoomSync()
+        {
+            string? key = CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
+            if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key)) key = null;
+            string serverUrl = _config.ServerUrl ?? string.Empty;
+
+            if (_roomSync != null && (key == null || _roomSync.LocationKey != key || _roomSyncServerUrl != serverUrl))
+            {
+                DisconnectRoomSync();
+            }
+
+            if (_roomSync == null && key != null && !string.IsNullOrWhiteSpace(serverUrl))
+            {
+                string playerHash = GetLocalPlayerHash();
+                if (string.IsNullOrEmpty(playerHash)) return; // character not loaded yet
+                try
+                {
+                    _roomSync = new RoomSyncClient(serverUrl, key, _config.OwnerId, playerHash, _pluginLog);
+                    _roomSyncServerUrl = serverUrl;
+                }
+                catch (Exception ex)
+                {
+                    _pluginLog.Warning(ex, "[RoomSync] Could not start the room connection.");
+                    return;
+                }
+            }
+            if (_roomSync == null) return;
+
+            int handled = 0;
+            while (handled++ < 50 && _roomSync != null && _roomSync.TryDequeue(out var message))
+            {
+                try
+                {
+                    HandleRoomSyncMessage(message);
+                }
+                catch (Exception ex)
+                {
+                    _pluginLog.Error(ex, $"[RoomSync] Failed to handle '{message.Type}'.");
+                }
+            }
+
+            try
+            {
+                UpdateRoomPendingLoad();
+                UpdateRoomScheduledStart();
+                UpdateRoomHostTick();
+            }
+            catch (Exception ex)
+            {
+                _pluginLog.Error(ex, "[RoomSync] Update failed.");
+            }
+        }
+
+        private void DisconnectRoomSync()
+        {
+            _roomSync?.Dispose();
+            _roomSync = null;
+            _roomState = null;
+            _roomMembers = new List<RoomSyncMember>();
+            _roomMembersLoadId = 0;
+            _roomPendingLoadId = 0;
+            _roomReportedLoadId = 0;
+            _roomStartPending = false;
+            _roomPausedByRoom = false;
+        }
+
+        private string GetLocalPlayerHash()
+        {
+            if (_objectTable[0] is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc)
+            {
+                return ComputePlayerIdHash(pc.Name.TextValue, pc.CurrentWorld.RowId);
+            }
+            return string.Empty;
+        }
+
+        /// <summary>Asks the server to send the room state again (replaces the old HTTP poll).</summary>
+        private void RequestRoomSyncState()
+        {
+            _roomSync?.Send(new { type = "getState" });
+        }
+
+        // ---------- server → plugin ----------
+
+        private void HandleRoomSyncMessage(RoomSyncMessage message)
+        {
+            switch (message.Type)
+            {
+                case "error":
+                    if (message.Code == "locked")
+                    {
+                        _isLocalDj = false;
+                        _currentMediaOwnerId = string.Empty;
+                        PrintErrorChat("[Media Player] Cannot share media: The TV in this room is locked by its owner.");
+                        MarkLocalPlaybackSyncProtected(_lastStreamURL);
+                        RequestRoomSyncState();
+                    }
+                    else
+                    {
+                        _pluginLog.Warning($"[RoomSync] Server error {message.Code}: {message.Message}");
+                    }
+                    return;
+                case "members":
+                    if (_roomState != null && message.LoadId == _roomState.LoadId)
+                    {
+                        _roomMembers = message.Members ?? new List<RoomSyncMember>();
+                        _roomMembersLoadId = message.LoadId;
+                    }
+                    return;
+                case "welcome":
+                case "state":
+                    ApplyRoomState(message);
+                    return;
+            }
+        }
+
+        private bool IsLocalStreamFor(RoomSyncMessage state)
+        {
+            return _mediaManager?.ActiveStream != null
+                && !string.IsNullOrEmpty(_lastStreamURL)
+                && string.Equals(CleanUrl(_lastStreamURL), CleanUrl(state.Url), StringComparison.Ordinal);
+        }
+
+        private void ApplyRoomState(RoomSyncMessage state)
+        {
+            if (_roomSync == null) return;
+            _roomState = state;
+            _currentMediaOwnerId = state.HostOwnerId;
+
+            if (!string.IsNullOrEmpty(state.HostOwnerId))
+            {
+                if (state.HostOwnerId != _config.OwnerId && _isLocalDj)
+                {
+                    _pluginLog.Information("[RoomSync] Someone else controls the media now. Stepping down as host.");
+                    _isLocalDj = false;
+                }
+                else if (state.HostOwnerId == _config.OwnerId && state.LoadId > 0)
+                {
+                    _isLocalDj = true;
+                    // Our share was accepted (same as a successful push in the original code).
+                    if (IsLocalStreamFor(state)) ClearLocalPlaybackSyncProtection();
+                }
+            }
+
+            if (state.LoadId != _roomMembersLoadId)
+            {
+                _roomMembers = new List<RoomSyncMember>();
+                _roomMembersLoadId = state.LoadId;
+            }
+
+            if (state.Phase == "idle" || string.IsNullOrEmpty(state.Url))
+            {
+                _roomPendingLoadId = 0;
+                _roomStartPending = false;
+                return;
+            }
+
+            _lastServerMediaStateLocationKey = _roomSync.LocationKey;
+            SaveRoomStateLocally(state);
+
+            if (_mediaManager != null && _mediaManager.IsFFmpegPlaying)
+            {
+                ReportRoomCannotLoad(state, "a local FFmpeg stream is playing"); // never interrupt it
+                return;
+            }
+            var activeStream = _mediaManager?.ActiveStream;
+            bool localIsPlaying = activeStream?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
+            if (IsLocalPlaybackSyncProtected() && localIsPlaying && !IsLocalStreamFor(state))
+            {
+                _pluginLog.Information("[RoomSync] Ignoring room media because local playback is sync-protected (room share failed).");
+                ReportRoomCannotLoad(state, "local playback is sync-protected");
+                return;
+            }
+
+            if (!IsLocalStreamFor(state))
+            {
+                if (_isResolvingMedia && string.Equals(CleanUrl(_lastStreamURL ?? string.Empty), CleanUrl(state.Url), StringComparison.Ordinal))
+                {
+                    // Already loading this link (e.g. the host who pasted it).
+                    BeginRoomPendingLoad(state.LoadId);
+                    return;
+                }
+                if (!HasActiveWorldScreens())
+                {
+                    StopMediaIfNoPlayableTarget();
+                    ReportRoomCannotLoad(state, "no TV here");
+                    return;
+                }
+
+                _pluginLog.Information($"[RoomSync] Loading room media {state.Url} (phase {state.Phase}).");
+                _mediaQueue.Clear();
+                foreach (var url in ParsePlaylist(state.PlaylistJson)) _mediaQueue.Enqueue(url);
+
+                BeginRoomPendingLoad(state.LoadId);
+                if (_playerObject != null)
+                {
+                    long start = state.Phase == "playing" ? ExpectedRoomPosition(state) : state.PositionMs;
+                    PlayRouted(state.Url, CurrentAudioSource, (int)Math.Min(int.MaxValue, Math.Max(0, start)), isAutoSync: true);
+                }
+                return;
+            }
+
+            // The room's media is already loaded locally.
+            if (_roomPendingLoadId == state.LoadId) return; // finishes in UpdateRoomPendingLoad
+            if (state.Phase == "waiting" && _roomReportedLoadId != state.LoadId)
+            {
+                BeginRoomPendingLoad(state.LoadId);
+                return;
+            }
+
+            switch (state.Phase)
+            {
+                case "playing":
+                    ApplyRoomPlaying(state);
+                    break;
+                case "paused":
+                case "waiting":
+                    HoldForRoom(state.PositionMs);
+                    break;
+            }
+        }
+
+        /// <summary>We won't load this link: tell the server so the room does not wait for us (the host sees an X).</summary>
+        private void ReportRoomCannotLoad(RoomSyncMessage state, string reason)
+        {
+            if (_roomSync == null || state.Phase != "waiting" || _roomReportedLoadId == state.LoadId) return;
+            _roomReportedLoadId = state.LoadId;
+            _roomPendingLoadId = 0;
+            _roomSync.Send(new { type = "loadFailed", loadId = state.LoadId });
+            _pluginLog.Information($"[RoomSync] Not loading room media (load {state.LoadId}): {reason}.");
+        }
+
+        private void BeginRoomPendingLoad(int loadId)
+        {
+            if (_roomPendingLoadId == loadId) return;
+            _roomPendingLoadId = loadId;
+            _roomPendingLoadSince = DateTime.UtcNow;
+        }
+
+        private void SaveRoomStateLocally(RoomSyncMessage state)
+        {
+            string key = _roomSync?.LocationKey ?? string.Empty;
+            if (string.IsNullOrEmpty(key)) return;
+            var local = new RoomMediaState
+            {
+                CurrentUrl = state.Url,
+                TimecodeMs = state.PositionMs,
+                Playlist = ParsePlaylist(state.PlaylistJson),
+            };
+            if (!_config.RoomMediaStates.TryGetValue(key, out var existing) || !RoomMediaStatesEqual(existing, local))
+            {
+                _config.RoomMediaStates[key] = local;
+                MarkConfigDirty();
+            }
+        }
+
+        private static List<string> ParsePlaylist(string? json)
+        {
+            if (string.IsNullOrEmpty(json)) return new List<string>();
+            try
+            {
+                return new List<string>(System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>());
+            }
+            catch
+            {
+                return new List<string>();
+            }
+        }
+
+        /// <summary>Where the host's video is now: positionMs + (shared now − atServerMs) while playing.</summary>
+        private long ExpectedRoomPosition(RoomSyncMessage state)
+        {
+            if (state.Phase != "playing" || _roomSync == null) return state.PositionMs;
+            long elapsed = Math.Max(0, _roomSync.SharedNowMs - state.AtServerMs);
+            long expected = state.PositionMs + elapsed;
+            if (state.DurationMs.HasValue && state.DurationMs.Value > 0 && expected >= state.DurationMs.Value)
+            {
+                // Let VLC reach the end by itself instead of seeking past it.
+                expected = Math.Max(0, (long)state.DurationMs.Value - 500);
+            }
+            return expected;
+        }
+
+        private bool CanTimecodeSync()
+        {
+            var activeStream = _mediaManager?.ActiveStream;
+            return activeStream != null && !_lastStreamIsLive && activeStream.IsTimecodeSeekable;
+        }
+
+        /// <summary>Pause (because of the room) and stand at positionMs.</summary>
+        private void HoldForRoom(long positionMs)
+        {
+            var activeStream = _mediaManager?.ActiveStream;
+            if (activeStream == null) return;
+            if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing)
+            {
+                activeStream.Pause();
+                _roomPausedByRoom = true;
+            }
+            if (CanTimecodeSync() && Math.Abs(activeStream.Time - positionMs) > RoomSyncJumpThresholdMs)
+            {
+                SeekToMs(positionMs, syncToServer: false, userInitiated: false);
+            }
+        }
+
+        private void ApplyRoomPlaying(RoomSyncMessage state)
+        {
+            var activeStream = _mediaManager?.ActiveStream;
+            if (activeStream == null || _roomSync == null) return;
+
+            // Start in the future: wait paused at positionMs, then everyone starts together.
+            if (_roomSync.SharedNowMs < state.AtServerMs)
+            {
+                if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing || _roomPausedByRoom)
+                {
+                    HoldForRoom(state.PositionMs);
+                    _roomPausedByRoom = true;
+                }
+                _roomStartPending = true;
+                return;
+            }
+            _roomStartPending = false;
+
+            if (activeStream.PlaybackState != NAudio.Wave.PlaybackState.Playing)
+            {
+                // Only start again what the room paused; a friend's own pause stays until they press Play.
+                if (!_roomPausedByRoom || _isIntentionallyPaused) return;
+                activeStream.Resume();
+                _roomPausedByRoom = false;
+            }
+
+            if (IsRoomHost) return; // the host is the reference
+
+            if (!CanTimecodeSync()) return;
+            long expected = ExpectedRoomPosition(state);
+            long local = activeStream.Time;
+            if (Math.Abs(local - expected) > RoomSyncJumpThresholdMs)
+            {
+                _pluginLog.Information($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, clock rtt {_roomSync.LastRoundTripMs} ms).");
+                SeekToMs(expected, syncToServer: false, userInitiated: false);
+            }
+        }
+
+        // ---------- per frame ----------
+
+        /// <summary>When our load of the room's link finishes: hold or start as the room says, and report it.</summary>
+        private void UpdateRoomPendingLoad()
+        {
+            if (_roomPendingLoadId == 0) return;
+            var state = _roomState;
+            if (_roomSync == null || state == null || state.LoadId != _roomPendingLoadId || state.Phase == "idle")
+            {
+                _roomPendingLoadId = 0;
+                return;
+            }
+
+            int loadId = _roomPendingLoadId;
+            var activeStream = _mediaManager?.ActiveStream;
+            bool loaded = IsLocalStreamFor(state)
+                && !_isResolvingMedia
+                && activeStream != null
+                && activeStream.PlaybackState != NAudio.Wave.PlaybackState.Stopped
+                && (_playbackHasRenderedFrames || activeStream.Time > 0);
+
+            if (loaded)
+            {
+                _roomPendingLoadId = 0;
+                _roomReportedLoadId = loadId;
+                if (state.Phase == "playing")
+                {
+                    _roomPausedByRoom = true; // allow ApplyRoomPlaying to start/align it
+                    ApplyRoomPlaying(state);
+                }
+                else
+                {
+                    HoldForRoom(state.PositionMs);
+                }
+                _roomSync.Send(new { type = "loaded", loadId });
+                _pluginLog.Information($"[RoomSync] Loaded room media (load {loadId}).");
+                return;
+            }
+
+            if (DateTime.UtcNow - _roomPendingLoadSince > RoomSyncLoadTimeout)
+            {
+                _roomPendingLoadId = 0;
+                _roomReportedLoadId = loadId;
+                _roomSync.Send(new { type = "loadFailed", loadId });
+                _pluginLog.Warning($"[RoomSync] Could not load room media within {RoomSyncLoadTimeout.TotalSeconds:0} s (load {loadId}).");
+            }
+        }
+
+        private void UpdateRoomScheduledStart()
+        {
+            var state = _roomState;
+            if (!_roomStartPending || _roomSync == null || state == null) return;
+            if (state.Phase != "playing")
+            {
+                _roomStartPending = false;
+                return;
+            }
+            if (_roomSync.SharedNowMs >= state.AtServerMs)
+            {
+                ApplyRoomPlaying(state);
+            }
+        }
+
+        /// <summary>The host sends its position every 2 s while playing.</summary>
+        private void UpdateRoomHostTick()
+        {
+            var state = _roomState;
+            if (_roomSync == null || state == null || !_isLocalDj || !IsRoomHost || state.Phase != "playing") return;
+            if (_roomStartPending || _lastStreamIsLive) return;
+            if (DateTime.UtcNow - _roomLastTick < RoomSyncTickInterval) return;
+
+            var activeStream = _mediaManager?.ActiveStream;
+            if (activeStream == null || activeStream.PlaybackState != NAudio.Wave.PlaybackState.Playing) return;
+            if (!IsLocalStreamFor(state)) return;
+
+            _roomLastTick = DateTime.UtcNow;
+            _roomSync.Send(new
+            {
+                type = "tick",
+                loadId = state.LoadId,
+                positionMs = Math.Max(0, activeStream.Time),
+                sharedTimeMs = _roomSync.SharedNowMs,
+            });
+        }
+
+        // ---------- plugin → server ----------
+
+        /// <summary>Turns the plugin's old "push media state" into room messages.</summary>
+        private void SendRoomSyncControl(string key, string url, long timeMs, bool paused, string playlistJson,
+            double? durationMs, bool isBackgroundSync, bool isSeek)
+        {
+            if (isBackgroundSync) return; // the host's position goes out as a tick (UpdateRoomHostTick)
+            if (_roomSync == null || _roomSync.LocationKey != key)
+            {
+                _pluginLog.Information($"[RoomSync] Not connected to {key}; media not shared yet.");
+                return;
+            }
+
+            bool bypassLock = IsHousingMenuOpen || key.StartsWith("zone_");
+            long position = Math.Max(0, timeMs);
+            var state = _roomState;
+
+            if (string.IsNullOrEmpty(url))
+            {
+                if (state != null && state.Phase != "idle")
+                {
+                    _roomSync.Send(new { type = "stop", bypassLock });
+                }
+                return;
+            }
+
+            bool newMedia = state == null || state.LoadId == 0 || state.Phase == "idle"
+                || !string.Equals(CleanUrl(state.Url ?? string.Empty), CleanUrl(url), StringComparison.Ordinal);
+            if (newMedia)
+            {
+                _isLocalDj = true;
+                _roomSync.Send(new
+                {
+                    type = "load",
+                    url,
+                    title = _currentMediaTitle ?? string.Empty,
+                    durationMs = durationMs.HasValue ? (long?)Math.Round(durationMs.Value) : null,
+                    playlistJson,
+                    positionMs = position,
+                    bypassLock,
+                });
+                return;
+            }
+
+            if (isSeek)
+            {
+                _roomSync.Send(new { type = "seek", positionMs = position, bypassLock });
+                return;
+            }
+            if (paused)
+            {
+                if (state!.Phase != "paused") _roomSync.Send(new { type = "pause", positionMs = position, bypassLock });
+                return;
+            }
+            if (state!.Phase != "playing")
+            {
+                _roomSync.Send(new { type = "play", positionMs = position, bypassLock });
+            }
+            // Already playing with the same link (e.g. a queue edit): nothing to send.
+        }
+
+        /// <summary>Host pressed Play while the room waits or is paused: let the server start everyone together.</summary>
+        private bool ShouldDeferHostResumeToRoom()
+        {
+            var state = _roomState;
+            return _roomSync != null && _roomSync.IsConnected && state != null && _isLocalDj
+                && (state.Phase == "waiting" || state.Phase == "paused")
+                && IsLocalStreamFor(state);
+        }
+
+        /// <summary>A friend pressed Play after their own pause: jump once to the host's time.</summary>
+        private void OnLocalResumeForRoomSync()
+        {
+            var state = _roomState;
+            if (_roomSync == null || state == null || IsRoomHost || state.Phase != "playing" || !IsLocalStreamFor(state)) return;
+            _roomPausedByRoom = false;
+            ApplyRoomPlaying(state);
+        }
+
+        // ---------- host: status icons above friends' heads ----------
+
+        private void DrawRoomSyncHeadIcons()
+        {
+            var state = _roomState;
+            if (_roomSync == null || state == null || state.Phase != "waiting" || !IsRoomHost) return;
+            if (_roomMembersLoadId != state.LoadId || _roomMembers.Count == 0) return;
+
+            try
+            {
+                var statusByHash = new Dictionary<string, string>();
+                foreach (var member in _roomMembers)
+                {
+                    if (!string.IsNullOrEmpty(member.PlayerHash)) statusByHash[member.PlayerHash] = member.Status;
+                }
+
+                var drawList = ImGui.GetBackgroundDrawList(ImGui.GetMainViewport());
+                var local = _objectTable[0];
+                foreach (var obj in _objectTable)
+                {
+                    if (obj is not Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc) continue;
+                    if (local != null && obj.Address == local.Address) continue;
+
+                    string hash = ComputePlayerIdHash(pc.Name.TextValue, pc.CurrentWorld.RowId);
+                    if (!statusByHash.TryGetValue(hash, out var status)) continue;
+
+                    var head = pc.Position + new Vector3(0f, RoomSyncHeadIconHeight, 0f);
+                    if (!_gameGui.WorldToScreen(head, out var screen)) continue;
+                    DrawRoomStatusIcon(drawList, screen, status);
+                }
+            }
+            catch (Exception ex)
+            {
+                _pluginLog.Warning(ex, "[RoomSync] Could not draw status icons.");
+                _roomMembers = new List<RoomSyncMember>(); // don't retry every frame
+            }
+        }
+
+        private static void DrawRoomStatusIcon(ImDrawListPtr drawList, Vector2 c, string status)
+        {
+            const float radius = 11f;
+            drawList.AddCircleFilled(c, radius + 4f, ImGui.ColorConvertFloat4ToU32(new Vector4(0f, 0f, 0f, 0.55f)), 24);
+
+            switch (status)
+            {
+                case "ready":
+                {
+                    uint green = ImGui.ColorConvertFloat4ToU32(new Vector4(0.35f, 0.95f, 0.45f, 1f));
+                    drawList.AddLine(c + new Vector2(-6f, 0f), c + new Vector2(-2f, 5f), green, 3f);
+                    drawList.AddLine(c + new Vector2(-2f, 5f), c + new Vector2(7f, -6f), green, 3f);
+                    break;
+                }
+                case "error":
+                {
+                    uint red = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 0.35f, 0.35f, 1f));
+                    drawList.AddLine(c + new Vector2(-6f, -6f), c + new Vector2(6f, 6f), red, 3f);
+                    drawList.AddLine(c + new Vector2(6f, -6f), c + new Vector2(-6f, 6f), red, 3f);
+                    break;
+                }
+                default:
+                {
+                    // Loading circle: a rotating 3/4 arc.
+                    uint white = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 0.95f));
+                    float start = (float)(Environment.TickCount64 % 1000 / 1000.0 * Math.PI * 2.0);
+                    const int segments = 12;
+                    const float arc = MathF.PI * 1.5f;
+                    for (int i = 0; i < segments; i++)
+                    {
+                        float a0 = start + arc * i / segments;
+                        float a1 = start + arc * (i + 1) / segments;
+                        drawList.AddLine(
+                            c + new Vector2(MathF.Cos(a0), MathF.Sin(a0)) * radius,
+                            c + new Vector2(MathF.Cos(a1), MathF.Sin(a1)) * radius,
+                            white, 3f);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
