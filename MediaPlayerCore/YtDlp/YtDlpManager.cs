@@ -49,6 +49,10 @@ namespace MediaPlayerCore.YtDlp
         [JsonProperty("http_headers")]
         public Dictionary<string, string>? HttpHeaders { get; set; }
 
+        /// <summary>The streams yt-dlp picked for the -f selector (video + audio, or one entry). Only with -j -f.</summary>
+        [JsonProperty("requested_formats")]
+        public List<YtDlpRequestedFormat>? RequestedFormats { get; set; }
+
         /// <summary>Uploaded caption tracks by language (fork: NhaUwU, used for lyrics). Only in --dump-json metadata.</summary>
         [JsonProperty("subtitles")]
         public Dictionary<string, List<YtDlpSubtitleFormat>>? Subtitles { get; set; }
@@ -68,6 +72,16 @@ namespace MediaPlayerCore.YtDlp
             IsLive == true
             || string.Equals(LiveStatus, "is_live", StringComparison.OrdinalIgnoreCase)
             || string.Equals(LiveStatus, "is_upcoming", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>One chosen stream in yt-dlp's "requested_formats".</summary>
+    public class YtDlpRequestedFormat
+    {
+        [JsonProperty("url")]
+        public string? Url { get; set; }
+
+        [JsonProperty("http_headers")]
+        public Dictionary<string, string>? HttpHeaders { get; set; }
     }
 
     /// <summary>One caption file in yt-dlp's "subtitles" / "automatic_captions" lists (fork: NhaUwU).</summary>
@@ -991,6 +1005,77 @@ namespace MediaPlayerCore.YtDlp
         }
 
         /// <summary>
+        /// Format selector for a normal (non-live) video. H.264 first: lightest to decode while gaming
+        /// (yt-dlp would otherwise rank AV1 first).
+        /// </summary>
+        private string BuildVodFormatSelector()
+        {
+            return _preferredMaxHeight > 0
+                ? $"bv[height<={_preferredMaxHeight}][vcodec^=avc1]+ba/bv[height<={_preferredMaxHeight}]+ba/b"
+                : "bv[vcodec^=avc1]+ba/bv+ba/b";
+        }
+
+        /// <summary>
+        /// One yt-dlp run that returns the metadata and the stream links together, instead of the
+        /// separate live probe, metadata, link and header runs. Returns null on an error or when
+        /// there are no links; the caller then uses the older multi-run path. Sets LastResolvedHttpHeaders.
+        /// </summary>
+        public async Task<(YtDlpMetadata Metadata, string[] StreamUrls)?> ResolveOnceAsync(string url)
+        {
+            if (!IsAvailable())
+            {
+                return null;
+            }
+
+            try
+            {
+                bool isYouTube = IsYouTubeUrl(url);
+                if (isYouTube)
+                {
+                    await EnsureBgutilServerAsync().ConfigureAwait(false);
+                }
+
+                string result = await RunYtDlp($"--no-playlist -j -f \"{BuildVodFormatSelector()}\" \"{url}\"").ConfigureAwait(false);
+                YtDlpMetadata? info = TryParseYtDlpJson(result);
+                if (info == null)
+                {
+                    return null;
+                }
+
+                string[] streamUrls;
+                if (info.RequestedFormats != null && info.RequestedFormats.Count > 0)
+                {
+                    streamUrls = info.RequestedFormats
+                        .Select(f => f.Url?.Trim() ?? "")
+                        .Where(u => u.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                        .ToArray();
+                }
+                else if (!string.IsNullOrEmpty(info.Url) && info.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                {
+                    streamUrls = new[] { info.Url };
+                }
+                else
+                {
+                    streamUrls = Array.Empty<string>();
+                }
+
+                if (streamUrls.Length == 0)
+                {
+                    return null;
+                }
+
+                LastResolvedHttpHeaders = info.HttpHeaders != null && info.HttpHeaders.Count > 0 ? info.HttpHeaders : null;
+                return (info, streamUrls);
+            }
+            catch (Exception e)
+            {
+                // The older path runs next and reports a real failure itself.
+                System.Diagnostics.Debug.WriteLine($"[yt-dlp] Single-run resolve failed: {e.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>
         /// Resolves a URL to a direct stream URL suitable for VLC playback.
         /// Returns null if resolution fails.
         /// </summary>
@@ -1113,10 +1198,7 @@ namespace MediaPlayerCore.YtDlp
                 }
                 else
                 {
-                    // H.264 first: lightest to decode while gaming (yt-dlp would otherwise rank AV1 first).
-                    formatArg = _preferredMaxHeight > 0
-                      ? $"bv[height<={_preferredMaxHeight}][vcodec^=avc1]+ba/bv[height<={_preferredMaxHeight}]+ba/b"
-                      : "bv[vcodec^=avc1]+ba/bv+ba/b";
+                    formatArg = BuildVodFormatSelector();
                 }
 
                 string[]? streamUrls = await ResolveDirectStreamUrlsAsync(url, formatArg, youTubeLive == true);
@@ -1773,7 +1855,7 @@ namespace MediaPlayerCore.YtDlp
             return jsonLine == null ? null : JsonConvert.DeserializeObject<YtDlpMetadata>(jsonLine);
         }
 
-        private async Task<string[]?> ResolveYouTubeLiveStreamUrls(string url)
+        public async Task<string[]?> ResolveYouTubeLiveStreamUrls(string url)
         {
             string heightFilter = _preferredMaxHeight > 0 ? $"[height<={_preferredMaxHeight}]" : "";
             string[] formatAttempts =

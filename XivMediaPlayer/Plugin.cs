@@ -2296,7 +2296,46 @@ namespace XivMediaPlayer
 
                     bool isYouTube = url.Contains("youtube.com") || url.Contains("youtu.be");
                     bool? youTubeLiveProbe = null;
-                    if (isYouTube)
+                    MediaPlayerCore.YtDlp.YtDlpMetadata? metadata = null;
+                    string[]? streamUrls = null;
+
+                    // One yt-dlp run gives the live status, metadata and stream links (instead of four runs,
+                    // each of which freezes the game while Wine starts the program). SABR keeps its own path.
+                    bool resolvedOnce = false;
+                    if (!_config.EnableSabrProxy)
+                    {
+                        var once = await _ytDlpManager.ResolveOnceAsync(url).ConfigureAwait(false);
+                        if (resolutionId != _currentResolutionId) return;
+                        if (once != null)
+                        {
+                            metadata = once.Value.Metadata;
+                            streamUrls = once.Value.StreamUrls;
+                            resolvedOnce = true;
+                            if (isYouTube) youTubeLiveProbe = metadata.IsLiveBroadcast;
+
+                            if (isYouTube && metadata.IsLiveBroadcast)
+                            {
+                                // A YouTube live stream needs its own client arguments.
+                                EnqueueFrameworkAction(() => _mediaLoadingMessage = "Connecting to live stream...");
+                                string[]? liveUrls = await _ytDlpManager.ResolveYouTubeLiveStreamUrls(url).ConfigureAwait(false);
+                                if (resolutionId != _currentResolutionId) return;
+                                if (liveUrls != null && liveUrls.Length > 0)
+                                {
+                                    streamUrls = liveUrls;
+                                }
+                                else
+                                {
+                                    // Use the full older path.
+                                    resolvedOnce = false;
+                                    metadata = null;
+                                    streamUrls = null;
+                                    youTubeLiveProbe = null;
+                                }
+                            }
+                        }
+                    }
+
+                    if (isYouTube && !resolvedOnce)
                     {
                         youTubeLiveProbe = await _ytDlpManager.ProbeYouTubeLiveBroadcastAsync(url).ConfigureAwait(false);
                         if (resolutionId != _currentResolutionId) return;
@@ -2318,9 +2357,6 @@ namespace XivMediaPlayer
                     // For SABR VOD, fetch metadata after download starts. Concurrent yt-dlp processes
                     // fight over browser cookies and can kill long downloads.
                     bool isYouTubeSabr = _config.EnableSabrProxy && isYouTube && youTubeLiveProbe == false;
-
-                    MediaPlayerCore.YtDlp.YtDlpMetadata? metadata = null;
-                    string[]? streamUrls = null;
 
                     if (isYouTubeSabr)
                     {
@@ -2351,7 +2387,7 @@ namespace XivMediaPlayer
                             if (HandleYtDlpResolveFailure(resolveEx, url)) return;
                         }
                     }
-                    else
+                    else if (!resolvedOnce)
                     {
                         Task<YtDlpMetadata?> metadataTask = _ytDlpManager.GetMetadata(url);
                         var resolveTask = _ytDlpManager.ResolveStreamUrl(url);
