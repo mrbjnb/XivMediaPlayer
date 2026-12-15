@@ -992,10 +992,58 @@ namespace MediaPlayerCore {
         }
       }
 
+      /// <summary>
+      /// The visible picture size from VLC, if it is within 127 of the buffer size (VLC rounds some sizes up,
+      /// e.g. AV1 to a multiple of 128). Falls back to the buffer size. Never blocks the callback for long.
+      /// </summary>
+      private void TryGetVisibleVideoSize(uint bufferWidth, uint bufferHeight, out uint width, out uint height) {
+        width = bufferWidth;
+        height = bufferHeight;
+        try {
+          MediaPlayer? player = _vlcPlayer;
+          if (player == null) return;
+
+          uint sizeW = 0, sizeH = 0;
+          bool ok = false;
+          // Run on another thread: if VLC holds a lock the callback is inside of, only this wait times out.
+          var query = Task.Run(() => {
+            uint w = 0, h = 0;
+            bool got = player.Size(0, ref w, ref h);
+            return (got, w, h);
+          });
+          if (query.Wait(250)) {
+            (ok, sizeW, sizeH) = query.Result;
+          }
+          if (!ok || sizeW == 0 || sizeH == 0) {
+            MediaDiagnostics.Event($"#{_diagId} visible size unavailable (buffer {bufferWidth}x{bufferHeight})");
+            return;
+          }
+
+          // A rotated video may report its size swapped.
+          foreach (var (w, h) in new[] { (sizeW, sizeH), (sizeH, sizeW) }) {
+            if (w > 0 && h > 0 && w <= bufferWidth && h <= bufferHeight
+                && bufferWidth - w <= 127 && bufferHeight - h <= 127) {
+              width = w;
+              height = h;
+              break;
+            }
+          }
+          MediaDiagnostics.Event($"#{_diagId} video size: buffer {bufferWidth}x{bufferHeight}, visible {sizeW}x{sizeH}, using {width}x{height}");
+        } catch (Exception e) {
+          Debug.WriteLine($"[MediaObject] Visible size lookup failed: {e.Message}");
+        }
+      }
+
       private uint VideoFormatSetup(ref IntPtr opaque, IntPtr chroma, ref uint width, ref uint height, ref uint pitches, ref uint lines) {
         byte[] rv32 = System.Text.Encoding.ASCII.GetBytes("RV32");
         Marshal.Copy(rv32, 0, chroma, 4);
         
+        // VLC 3.0 passes the decoder's buffer size here (1090 rows for a 1080p video), not the visible size.
+        // Using it makes VLC rescale the picture. Ask for the visible size and use it when it is plausible.
+        TryGetVisibleVideoSize(width, height, out uint visibleWidth, out uint visibleHeight);
+        width = visibleWidth;
+        height = visibleHeight;
+
         _width = width;
         _height = height;
         _pitch = Align(_width * _bytePerPixel);
