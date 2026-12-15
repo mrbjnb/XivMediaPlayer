@@ -342,7 +342,11 @@ namespace MediaPlayerCore
             return text;
         }
 
-        public string RegisterDirectMediaSession(string mediaUrl, Dictionary<string, string>? headers = null)
+        /// <param name="supportsRanges">
+        /// Result of <see cref="CheckUpstreamByteRanges"/> when the caller already ran it off the game thread;
+        /// null runs the check here (blocking).
+        /// </param>
+        public string RegisterDirectMediaSession(string mediaUrl, Dictionary<string, string>? headers = null, bool? supportsRanges = null)
         {
             if (string.IsNullOrEmpty(mediaUrl)) return string.Empty;
 
@@ -352,7 +356,7 @@ namespace MediaPlayerCore
             // self hosted MKV. VLC needs end of file index reads on open, which the
             // sequential cache cannot serve until the entire file is buffered.
             // Skip the cache when upstream already supports random access.
-            if (SupportsUpstreamByteRanges(mediaUrl, headers))
+            if (supportsRanges ?? SupportsUpstreamByteRanges(mediaUrl, headers))
             {
                 System.Diagnostics.Debug.WriteLine(
                     $"[StreamProxy] Upstream supports byte ranges; playing directly: {mediaUrl[..Math.Min(mediaUrl.Length, 120)]}...");
@@ -377,6 +381,9 @@ namespace MediaPlayerCore
         /// True when the upstream URL supports random byte access with a known size.
         /// VLC can play these directly; the sequential download cache cannot.
         /// </summary>
+        public bool CheckUpstreamByteRanges(string mediaUrl, Dictionary<string, string>? headers)
+            => SupportsUpstreamByteRanges(mediaUrl, headers);
+
         private bool SupportsUpstreamByteRanges(string mediaUrl, Dictionary<string, string>? headers)
         {
             if (!mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
@@ -387,6 +394,7 @@ namespace MediaPlayerCore
             try
             {
                 using var client = CreateStreamingHttpClient(headers, mediaUrl);
+                client.Timeout = TimeSpan.FromSeconds(10); // the .NET default is 100 s
 
                 using (var headRequest = new HttpRequestMessage(HttpMethod.Head, mediaUrl))
                 using (var headResponse = client.Send(headRequest))

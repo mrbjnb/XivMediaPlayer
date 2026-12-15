@@ -794,10 +794,47 @@ namespace XivMediaPlayer
 
         #region Framework / Initialization
 
-        private unsafe void OnFrameworkUpdate(IFramework framework)
+        // Step timing for one OnFrameworkUpdate: names the slow part when a frame takes over 100 ms.
+        private readonly System.Diagnostics.Stopwatch _updateStepWatch = new();
+        private readonly List<(string Name, long Ms)> _updateSteps = new();
+
+        /// <summary>Game thread only. Adds the time since the last mark under this name when it is 5 ms or more.</summary>
+        private void MarkUpdateStep(string name)
+        {
+            long ms = _updateStepWatch.ElapsedMilliseconds;
+            if (ms >= 5) _updateSteps.Add((name, ms));
+            _updateStepWatch.Restart();
+        }
+
+        private void OnFrameworkUpdate(IFramework framework)
         {
             if (_disposed) return;
 
+            var total = System.Diagnostics.Stopwatch.StartNew();
+            _updateSteps.Clear();
+            _updateStepWatch.Restart();
+            try
+            {
+                OnFrameworkUpdateCore(framework);
+            }
+            finally
+            {
+                MarkUpdateStep("rest");
+                if (total.ElapsedMilliseconds > 100)
+                {
+                    try
+                    {
+                        // Information, not Warning: a Warning triggers the "Something may have gone wrong" chat message.
+                        _pluginLog.Info($"[Slow] OnFrameworkUpdate {total.ElapsedMilliseconds} ms: "
+                            + string.Join(", ", _updateSteps.Select(x => $"{x.Name} {x.Ms}")));
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        private unsafe void OnFrameworkUpdateCore(IFramework framework)
+        {
             while (_frameworkActions.TryDequeue(out var action))
             {
                 try
@@ -808,9 +845,11 @@ namespace XivMediaPlayer
                 {
                     _pluginLog.Warning(e, "[Media Player] Framework action failed.");
                 }
+                MarkUpdateStep("queued action");
             }
 
             MaybePersistMediaState();
+            MarkUpdateStep("MaybePersistMediaState");
 
             if (!_clientState.IsLoggedIn) return;
 
@@ -937,10 +976,12 @@ namespace XivMediaPlayer
                 }
             }
 
+            MarkUpdateStep("init and updates");
             if (_hasBeenInitialized)
             {
                 TryEnsurePlaybackStarted();
             }
+            MarkUpdateStep("TryEnsurePlaybackStarted");
 
             // Auto-open/close screen placement menu based on Housing Menu state
             unsafe
@@ -1031,7 +1072,9 @@ namespace XivMediaPlayer
             }
 
             // Live media sync (fork: NhaUwU): connection, server messages, waiting/start, host ticks every 2 s.
+            MarkUpdateStep("location and housing");
             UpdateRoomSync();
+            MarkUpdateStep("UpdateRoomSync");
 
             // Sync Polling Loop (TV placements only; media sync is live now)
             if (IsMediaSyncLocation(LocationKey))
@@ -2230,6 +2273,16 @@ namespace XivMediaPlayer
                     }
                     if (resolutionId != _currentResolutionId) return;
 
+                    // The byte-range check sends web requests; run it here, not on the game thread.
+                    bool? directRangeSupport = null;
+                    if (url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                        && !urlWithoutQuery.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase)
+                        && !url.Contains("127.0.0.1"))
+                    {
+                        directRangeSupport = MediaPlayerCore.StreamProxy.Instance.CheckUpstreamByteRanges(url, null);
+                        if (resolutionId != _currentResolutionId) return;
+                    }
+
                     EnqueueFrameworkAction(() =>
                     {
                         if (_disposed || resolutionId != _currentResolutionId) return;
@@ -2249,7 +2302,7 @@ namespace XivMediaPlayer
                             }
                             else
                             {
-                                playUrl = MediaPlayerCore.StreamProxy.Instance.RegisterDirectMediaSession(url, null);
+                                playUrl = MediaPlayerCore.StreamProxy.Instance.RegisterDirectMediaSession(url, null, directRangeSupport);
                             }
                         }
 
@@ -2510,6 +2563,15 @@ namespace XivMediaPlayer
                     string statusMsg = isLive ? "LIVE" : (metadata?.Duration.HasValue == true
                       ? TimeSpan.FromSeconds(metadata.Duration.Value).ToString(@"mm\:ss") : "");
 
+                    // The byte-range check sends web requests; run it here, not on the game thread.
+                    bool? rangeSupport = null;
+                    if (!isLive && resolvedStreamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                        && !resolvedStreamUrl.Contains("127.0.0.1") && !YtDlpManager.IsHlsStreamUrl(resolvedStreamUrl))
+                    {
+                        rangeSupport = MediaPlayerCore.StreamProxy.Instance.CheckUpstreamByteRanges(resolvedStreamUrl, resolvedHeaders);
+                        if (resolutionId != _currentResolutionId) return;
+                    }
+
                     EnqueueFrameworkAction(() =>
                     {
                         if (_disposed || resolutionId != _currentResolutionId || string.IsNullOrEmpty(resolvedStreamUrl)) return;
@@ -2535,12 +2597,15 @@ namespace XivMediaPlayer
                         else
                         {
                             string playUrl = resolvedStreamUrl;
+                            MarkUpdateStep("video resolved: setup");
                             if (playUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !playUrl.Contains("127.0.0.1"))
                             {
-                                playUrl = MediaPlayerCore.StreamProxy.Instance.RegisterDirectMediaSession(resolvedStreamUrl, resolvedHeaders);
+                                playUrl = MediaPlayerCore.StreamProxy.Instance.RegisterDirectMediaSession(resolvedStreamUrl, resolvedHeaders, rangeSupport);
                             }
+                            MarkUpdateStep("RegisterDirectMediaSession");
 
                             _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, finalStartTimeMs, resolvedHeaders, false, resolvedSlaveAudioUrl, false);
+                            MarkUpdateStep("PlayStream");
                         }
 
                         _lastStreamURL = url;
@@ -2553,7 +2618,9 @@ namespace XivMediaPlayer
                             !string.IsNullOrEmpty(uploader) ? string.Format(Translate(" by {0}"), uploader) : "",
                             !string.IsNullOrEmpty(statusMsg) ? string.Format(Translate(" [{0}]"), statusMsg) : "");
 
+                        MarkUpdateStep("video resolved: print");
                         SaveMediaStateForCurrentLocation(logSave: false);
+                        MarkUpdateStep("SaveMediaStateForCurrentLocation");
 
                         _streamWasPlaying = true;
                         try
@@ -2564,6 +2631,7 @@ namespace XivMediaPlayer
                         {
                             _pluginLog.Warning(e, e.Message);
                         }
+                        MarkUpdateStep("MuteBgm");
                         _streamSetCooldown.Stop();
                         _streamSetCooldown.Reset();
                         _streamSetCooldown.Start();
