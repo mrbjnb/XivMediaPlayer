@@ -2,6 +2,13 @@
 
 Write the changes under `## <version>` before tagging a release. The release uses that part as its text.
 
+## 0.1.8.4
+- Fixed: YouTube videos failing to load for a friend (the plugin now waits until the link works)
+- Fixed: a room video no longer starts early; it stays paused until everyone is ready or the host presses Play
+- Fixed: clicking the very start of the seek bar goes to 0:00
+- Fixed: connection-lost message after skipping
+- New: Sync debug log (Settings → Advanced) with Export sync log
+
 ## 0.1.8.0
 - New: Subtitles box
 - YouTube Music: synced lyrics

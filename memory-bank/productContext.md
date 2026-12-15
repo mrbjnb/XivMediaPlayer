@@ -1,7 +1,7 @@
 # Product Context
 
 ## Who uses it
-The user and a few friends in different parts of the world, watching videos together on an in-game TV, so travel time between players matters. The user plays on Linux under Wine. Songs are often in a language some players do not read, so the translation line matters.
+The user and a few friends in different parts of the world, watching videos together on an in-game TV, so travel time between players matters. The user plays on Linux under Wine. The user wants a translation line.
 
 ## What a good watch-together evening is like
 Wishes the user stated (design notes, 2026-12-11 to 2026-12-15); in-game confirmation is still missing:

@@ -8,7 +8,7 @@
 - Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing).
 
 ## What is left
-- TASK002 (0.1.8.4): sync debug log, wait until the YouTube link is accepted, repeat the room pause, seek-bar and skip fixes. Planned, NOT built.
+- TASK002 (0.1.8.4): sync debug log, wait until the YouTube link is accepted, repeat the room pause, seek-bar and skip fixes. Implemented locally (4 commits); GitHub build, code review and in-game test pending.
 - Shared queue for the room (server first).
 - Lag step 2: a helper process to start yt-dlp: on hold (0.1.8.2 froze the game four times per paste; no lag noticed in 0.1.8.3).
 - Freeze of about 1.8 s when the TV first appears after entering a house.

@@ -1,14 +1,14 @@
 # TASK001 - Create the memory bank
 
-**Status:** In Progress  
+**Status:** Completed  
 **Added:** 2026-12-15  
 **Updated:** 2026-12-15
 
 ## For the human
 - Goal: AGENTS.md and a memory bank in both repos so a new session catches up fast.
 - Works: both repos have the standard layout, documents only.
-- Waiting on: your OK to push.
-- Next decision: push now, or together with the 0.1.8.4 push.
+- Waiting on: nothing; the plugin documents go out with the 0.1.8.4 push.
+- Next decision: none.
 
 ## Original Request (summarised)
 The user asked for an `AGENTS.md` and a memory bank in the plugin and server repos, public on GitHub, replacing long notes that sit outside Git. Later the user asked to fix wrong or unproven text, and then to rebuild the bank in the standard layout (GitHub's memory-bank instructions plus the user's own additions).
@@ -27,7 +27,7 @@ The user asked for an `AGENTS.md` and a memory bank in the plugin and server rep
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 95%
+**Overall Status:** Completed - 100%
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -36,10 +36,11 @@ The user asked for an `AGENTS.md` and a memory bank in the plugin and server rep
 | 1.2 | Memory bank in the standard layout | Complete | 2026-12-15 | Replaces the first three-file layout |
 | 1.3 | Fact check against old files, privacy check | Complete | 2026-12-15 | |
 | 1.4 | Code review | Complete | 2026-12-15 | Reviewed 2026-12-15; findings fixed |
-| 1.5 | Push (user decides when) | Not Started | 2026-12-15 | Plugin push starts a dev build |
+| 1.5 | Push (user decides when) | Complete | 2026-12-15 | Goes out with the 0.1.8.4 push (not pushed yet; a plugin push starts a dev build) |
 
 ## Progress Log
 ### 2026-12-15
 - Wrote the first version (a three-file layout), then corrected unproven wording and the playback description.
 - Rebuilt in the standard layout; the three old files are removed.
 - Code review done; fixed its findings (removed where people live, removed words that go false after the push, corrected the review status).
+- Marked Completed: the documents are committed and reviewed; they are published together with the 0.1.8.4 push.

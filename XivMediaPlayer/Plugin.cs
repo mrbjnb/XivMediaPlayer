@@ -5283,12 +5283,19 @@ namespace XivMediaPlayer
                                 }
                             }
                             
-                            // Seek Bar Drag (0.32, 0.60, matches drawn bar at y 0.90-0.92)
-                            if (uv.Y > 0.90f && uv.Y < 0.92f && uv.X >= 0.32f && uv.X <= 0.60f)
+                            // Seek Bar Drag (drawn bar: x 0.32-0.60, y 0.90-0.92). The click area is a bit larger so the start
+                            // can be hit: x above 0.31 (the Stop button ends there) to 0.60, y 0.885-0.935 (the volume bar
+                            // starts at 0.95). With the queue or history menu open the old, exact area stays.
+                            bool menuOpen = _isQueueMenuOpen || _isHistoryMenuOpen;
+                            bool onSeekBar = menuOpen
+                                ? uv.Y > 0.90f && uv.Y < 0.92f && uv.X >= 0.32f && uv.X <= 0.60f
+                                : uv.Y >= 0.885f && uv.Y <= 0.935f && uv.X > 0.31f && uv.X <= 0.60f;
+                            if (onSeekBar)
                             {
                                 if (activeStream != null && CanControlCurrentTvPlayback() && !BlocksYouTubeUserSeek())
                                 {
-                                    float seekProgress = (uv.X - 0.32f) / 0.28f;
+                                    float seekProgress = Math.Clamp((uv.X - 0.32f) / 0.28f, 0f, 1f);
+                                    if (seekProgress < 0.03f) seekProgress = 0f; // the very start goes to exactly 0:00
                                     long durationMs = GetPlaybackDurationMs();
                                     if (durationMs > 0)
                                     {

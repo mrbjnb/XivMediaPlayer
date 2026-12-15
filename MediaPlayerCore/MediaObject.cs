@@ -413,6 +413,8 @@ namespace MediaPlayerCore {
           } else {
             Interlocked.Exchange(ref _seekTargetMs, value);
             Interlocked.Exchange(ref _seekTick, Math.Max(1, Environment.TickCount64));
+            // Keep the last known time in step with the seek, so it is not the old position right after a skip.
+            Interlocked.Exchange(ref _lastKnownTimeMs, value);
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
           }
