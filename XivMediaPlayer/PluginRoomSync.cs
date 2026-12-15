@@ -6,6 +6,7 @@ using System.Threading;
 using Dalamud.Bindings.ImGui;
 using XivMediaPlayer.Networking;
 using XivMediaPlayer.Networking.Models;
+using MediaPlayerCore.YtDlp;
 
 namespace XivMediaPlayer
 {
@@ -1005,6 +1006,8 @@ namespace XivMediaPlayer
                 return;
             }
 
+            if (TryContinueAfterEarlyEnd(source)) return;
+
             bool connected = _roomSync != null && _roomSync.IsConnected && state != null && state.Phase != "idle";
             bool roomVideo = connected && IsRoomLink(state!, _lastStreamURL);
 
@@ -1042,6 +1045,65 @@ namespace XivMediaPlayer
             ResetStreamValues();
             SaveMediaStateForCurrentLocation(logSave: false);
         }
+
+        private const long EarlyEndToleranceMs = 5000;
+        private const long EarlyEndProgressMs = 30000;
+        private const int EarlyEndMaxReloads = 2;
+        private string _earlyEndUrl = "";
+        private int _earlyEndReloads;
+        private long _earlyEndLastPositionMs;
+
+        /// <summary>
+        /// Logs where a video ended. When it stopped well before its length (a lost connection that VLC reports as a
+        /// normal end), loads it again from there and returns true. Touches no queue, watch history or room state,
+        /// so the room and friends carry on.
+        /// </summary>
+        private bool TryContinueAfterEarlyEnd(string source)
+        {
+            var stream = _mediaManager?.ActiveStream;
+            if (stream == null) return false;
+
+            long lastPositionMs = stream.LastKnownTimeMs;
+            long vlcLengthMs = stream.Length;
+            long youTubeLengthMs = (long)(_currentMediaDurationMs ?? 0);
+            long lengthMs = vlcLengthMs > 0 ? vlcLengthMs : youTubeLengthMs;
+            long missingMs = lengthMs > 0 ? lengthMs - lastPositionMs : 0;
+            bool early = missingMs > EarlyEndToleranceMs;
+
+            // Never the stream address: it can carry keys.
+            string line = $"[Media Player] Video ended at {FormatEndTime(lastPositionMs)} (VLC length {FormatEndTime(vlcLengthMs)}, YouTube length {FormatEndTime(youTubeLengthMs)})";
+            if (early) _pluginLog.Warning(line);
+            else _pluginLog.Info(line);
+
+            string url = _lastStreamURL ?? "";
+            if (!early || string.IsNullOrEmpty(url) || _lastStreamIsLive || source == "Emulation"
+                || _lastStreamObject == null || YtDlpManager.IsSabrLocalFile(stream.SoundPath))
+            {
+                return false;
+            }
+
+            if (url != _earlyEndUrl || lastPositionMs - _earlyEndLastPositionMs >= EarlyEndProgressMs)
+            {
+                _earlyEndReloads = 0; // another video, or it played on for a while since the last reload
+            }
+            _earlyEndUrl = url;
+            if (_earlyEndReloads >= EarlyEndMaxReloads)
+            {
+                _pluginLog.Warning("[Media Player] Video keeps ending early; treating it as finished.");
+                return false;
+            }
+
+            _earlyEndReloads++;
+            _earlyEndLastPositionMs = lastPositionMs;
+            _pluginLog.Warning($"[Media Player] Video ended early (reload {_earlyEndReloads} of {EarlyEndMaxReloads}); continuing from {FormatEndTime(lastPositionMs)}.");
+            // shareToRoom false: nothing is sent to the room. ReloadMedia aligns the load with the room itself
+            // (in a room the start jumps to the room's current time; alone it continues where it stopped).
+            ReloadMedia(url, (int)Math.Max(0, lastPositionMs), shareToRoom: false);
+            return true;
+        }
+
+        private static string FormatEndTime(long ms)
+            => ms <= 0 ? "0:00" : TimeSpan.FromMilliseconds(ms).ToString(ms >= 3600000 ? @"h\:mm\:ss" : @"m\:ss");
 
         /// <summary>A friend pressed Play after their own pause: jump once to the host's time.</summary>
         private void OnLocalResumeForRoomSync()

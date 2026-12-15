@@ -95,6 +95,11 @@ namespace MediaPlayerCore {
     private float _cachedPosition;
     private bool _cachedSeekable;
     private bool _cachedCanPause;
+
+    // Last playback time from VLC's TimeChanged event (or the start position). A plain field read, so it is
+    // safe where asking VLC for the time is not (the end event). Used to resume after an early end.
+    private long _lastKnownTimeMs;
+    public long LastKnownTimeMs => Interlocked.Read(ref _lastKnownTimeMs);
     private bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
 
     private void RunVlcBlocking(string what, Action action) {
@@ -654,6 +659,8 @@ namespace MediaPlayerCore {
                 }
 
                 _vlcPlayer = new MediaPlayer(media);
+                Interlocked.Exchange(ref _lastKnownTimeMs, _isLiveStream ? 0 : Math.Max(0, startTimeMs));
+                _vlcPlayer.TimeChanged += (s, e) => Interlocked.Exchange(ref _lastKnownTimeMs, e.Time);
                 MediaDiagnostics.Event($"#{_diagId} VLC player created");
                 _vlcPlayer.Playing += (s, e) => { _diagVlc = "Playing"; MediaDiagnostics.Event($"#{_diagId} VLC Playing"); };
                 _vlcPlayer.Paused += (s, e) => { _diagVlc = "Paused"; MediaDiagnostics.Event($"#{_diagId} VLC Paused"); };
@@ -772,6 +779,7 @@ namespace MediaPlayerCore {
             } else {
               startTimeMs = PrepareSabrResumeSeek(soundPath, startTimeMs);
             }
+            Interlocked.Exchange(ref _lastKnownTimeMs, _isLiveStream ? 0 : Math.Max(0, startTimeMs));
             if (!TryResolvePlaybackPath(ref soundPath))
             {
               return;
