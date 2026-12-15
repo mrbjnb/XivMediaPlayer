@@ -721,6 +721,33 @@ namespace XivMediaPlayer.Windows
                 ImGui.SetTooltip(Localize("For troubleshooting only. Writes a draw-diag log file (one line per second, up to 50 MB per file) into the plugin's config folder and enables /media mark and /media uisnap. Leave it off normally."));
             }
 
+            bool syncDebugLog = _plugin.Config.SyncDebugLog;
+            if (ImGui.Checkbox(Localize("Sync debug log"), ref syncDebugLog))
+            {
+                _plugin.Config.SyncDebugLog = syncDebugLog;
+                _plugin.Config.Save();
+                _plugin.ApplySyncDebugLog(fresh: true);
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("For troubleshooting only. Keeps what watch-together does in memory (no links, names or IDs); nothing goes to /xllog. Leave it off normally."));
+            }
+            if (syncDebugLog)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button(Localize("Export sync log")))
+                {
+                    _fileDialog.SaveFileDialog(Localize("Export sync log"), ".txt", $"XIVMediaPlayer-sync-{DateTime.Now:yyyy-MM-dd}", ".txt",
+                        (ok, path) =>
+                        {
+                            if (!ok) return;
+                            var (saved, message) = _plugin.ExportSyncLog(path);
+                            if (saved) _plugin.PrintChat("[Media Player] Sync log saved: " + message);
+                            else _plugin.PrintErrorChat("[Media Player] Could not save the sync log: " + message);
+                        });
+                }
+            }
+
             bool devMode = _plugin.Config.DevMode;
             if (ImGui.Checkbox(Localize("Developer Mode"), ref devMode))
             {

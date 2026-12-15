@@ -195,6 +195,9 @@ namespace XivMediaPlayer
         /// <summary>Settings → Subtitles → "Debug log": the subtitle code logs every step (SubtitlesDebug). Off by default.</summary>
         public bool SubtitlesDebugLog { get; set; } = false;
 
+        /// <summary>Settings → Advanced → "Sync debug log": watch-together steps go to an in-memory list (SyncDebug). Off by default.</summary>
+        public bool SyncDebugLog { get; set; } = false;
+
         /// <summary>Lyrics font size in the Full lyrics view, px. 0 = 80% of <see cref="LyricsFontSizePx"/> (One line).</summary>
         public int LyricsFullFontSizePx { get; set; } = 0;
 

@@ -134,7 +134,7 @@ namespace MediaPlayerCore {
       long step = timeMs - prev;
       if (prev >= 0 && step > 0 && step <= 2000) Interlocked.Add(ref _playedMs, step);
     }
-    private bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
+    public bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
 
     private void RunVlcBlocking(string what, Action action) {
       Interlocked.Increment(ref _vlcBusy);

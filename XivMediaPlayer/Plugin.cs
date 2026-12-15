@@ -310,6 +310,29 @@ namespace XivMediaPlayer
             }
         }
 
+        /// <summary>Saves the sync debug log (only its own lines) to a text file the user picked.</summary>
+        public (bool Ok, string Message) ExportSyncLog(string path)
+        {
+            try
+            {
+                var manifest = _pluginInterface.Manifest;
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"{manifest.Name} {manifest.AssemblyVersion}{(_pluginInterface.IsTesting ? " (testing)" : string.Empty)} - sync debug log");
+                sb.AppendLine($"Exported (UTC): {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
+                sb.AppendLine();
+                List<string> lines = Diagnostics.SyncDebug.Snapshot();
+                if (lines.Count == 0) sb.AppendLine("No sync log lines yet. Play a video with Sync debug log ticked, then export again.");
+                foreach (string line in lines) sb.AppendLine(line);
+                System.IO.File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(false));
+                return (true, path);
+            }
+            catch (Exception ex)
+            {
+                _pluginLog.Warning(ex, "[RoomSync] Could not export the sync log.");
+                return (false, ex.Message);
+            }
+        }
+
         public (bool Ok, string Message) ExportDiagnosticLog(string path)
         {
             try
@@ -642,6 +665,7 @@ namespace XivMediaPlayer
             // Debug: per-second drawing log, only when ticked in Settings → Advanced (off by default).
             _drawDebugLogDir = configDir;
             ApplyDrawDebugLog();
+            Diagnostics.SyncDebug.Enabled = _config.SyncDebugLog; // before the room connects
 
             // Initialize yt-dlp manager
             _ytDlpManager = new YtDlpManager(pluginDir, _config.PreferredQuality) { EnableSabrProxy = _config.EnableSabrProxy };
@@ -825,8 +849,11 @@ namespace XivMediaPlayer
                     try
                     {
                         // Information, not Warning: a Warning triggers the "Something may have gone wrong" chat message.
-                        _pluginLog.Info($"[Slow] OnFrameworkUpdate {total.ElapsedMilliseconds} ms: "
-                            + string.Join(", ", _updateSteps.Select(x => $"{x.Name} {x.Ms}")));
+                        if (Diagnostics.SyncDebug.Enabled)
+                        {
+                            Diagnostics.SyncDebug.Log($"[Slow] OnFrameworkUpdate {total.ElapsedMilliseconds} ms: "
+                                + string.Join(", ", _updateSteps.Select(x => $"{x.Name} {x.Ms}")));
+                        }
                     }
                     catch { }
                 }

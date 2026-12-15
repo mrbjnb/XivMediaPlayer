@@ -55,6 +55,7 @@ namespace XivMediaPlayer
         /// <summary>We paused because of the room (not the user), so the room may start us again.</summary>
         private bool _roomPausedByRoom;
         private DateTime _roomLastTick = DateTime.MinValue;
+        private string _roomLastMembersLog = string.Empty;
 
         /// <summary>A link this player pasted, until the room answers. Other room states are ignored meanwhile.</summary>
         private sealed class RoomOwnLoad
@@ -106,6 +107,55 @@ namespace XivMediaPlayer
             && _roomState.Phase == "waiting"
             && !IsRoomHost
             && !string.IsNullOrEmpty(_roomState.Url);
+
+        // ---------- sync debug log (Settings → Advanced; nothing goes to /xllog) ----------
+
+        /// <summary>Applies the Sync debug log setting. Ticking it starts with an empty list, the version and the room state.</summary>
+        public void ApplySyncDebugLog(bool fresh)
+        {
+            Diagnostics.SyncDebug.Enabled = _config.SyncDebugLog;
+            if (!_config.SyncDebugLog || !fresh) return;
+            Diagnostics.SyncDebug.Clear();
+            Diagnostics.SyncDebug.Log($"Sync debug log started. Plugin version {_pluginVersion}.");
+            var state = _roomState;
+            if (_roomSync == null || state == null)
+            {
+                Diagnostics.SyncDebug.Log("Room: not connected or no room state yet.");
+                return;
+            }
+            Diagnostics.SyncDebug.Log($"Room: connected {(_roomSync.IsConnected ? "yes" : "no")}, load {state.LoadId}, phase {state.Phase}, "
+                + $"position {state.PositionMs} ms, host {(IsRoomHost ? "yes" : "no")}, members: {DescribeRoomMembers()}.");
+        }
+
+        /// <summary>Counts only: loading, ready, error, and how many members match a character nearby.</summary>
+        private string DescribeRoomMembers()
+        {
+            int loading = 0, ready = 0, error = 0;
+            var hashes = new HashSet<string>();
+            foreach (var member in _roomMembers)
+            {
+                if (member.Status == "ready") ready++;
+                else if (member.Status == "error") error++;
+                else loading++;
+                if (!string.IsNullOrEmpty(member.PlayerHash)) hashes.Add(member.PlayerHash);
+            }
+            int nearby = 0;
+            try
+            {
+                var local = _objectTable[0];
+                foreach (var obj in _objectTable)
+                {
+                    if (obj is not Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc) continue;
+                    if (local != null && obj.Address == local.Address) continue;
+                    if (hashes.Contains(ComputePlayerIdHash(pc.Name.TextValue, pc.CurrentWorld.RowId))) nearby++;
+                }
+            }
+            catch
+            {
+                nearby = -1;
+            }
+            return $"{loading} loading, {ready} ready, {error} error, {nearby} match a character nearby";
+        }
 
         // ---------- connection ----------
 
@@ -254,6 +304,15 @@ namespace XivMediaPlayer
                     {
                         _roomMembers = message.Members ?? new List<RoomSyncMember>();
                         _roomMembersLoadId = message.LoadId;
+                        if (Diagnostics.SyncDebug.Enabled)
+                        {
+                            string description = DescribeRoomMembers();
+                            if (description != _roomLastMembersLog)
+                            {
+                                _roomLastMembersLog = description;
+                                Diagnostics.SyncDebug.Log($"Members (load {message.LoadId}): {_roomMembers.Count} listed; {description}.");
+                            }
+                        }
                     }
                     return;
                 case "welcome":
@@ -349,6 +408,11 @@ namespace XivMediaPlayer
 
             _roomState = state;
             _currentMediaOwnerId = state.HostOwnerId;
+            if (Diagnostics.SyncDebug.Enabled && (welcome || previous == null || previous.LoadId != state.LoadId || previous.Phase != state.Phase))
+            {
+                Diagnostics.SyncDebug.Log($"{(welcome ? "Welcome" : "State")}: load {state.LoadId}, phase {state.Phase}, "
+                    + $"position {state.PositionMs} ms, host {(IsRoomHost ? "yes" : "no")}.");
+            }
 
             if (_roomOwnSeekMs is { } seekMs && state.HostOwnerId == _config.OwnerId
                 && Math.Abs(state.PositionMs - seekMs) <= RoomSyncJumpThresholdMs)
@@ -376,6 +440,7 @@ namespace XivMediaPlayer
             {
                 _roomMembers = new List<RoomSyncMember>();
                 _roomMembersLoadId = state.LoadId;
+                _roomLastMembersLog = string.Empty;
             }
 
             if (state.Phase == "idle" || string.IsNullOrEmpty(state.Url))
@@ -538,6 +603,7 @@ namespace XivMediaPlayer
             _roomReportedLoadId = state.LoadId;
             _roomPendingLoadId = 0;
             _roomSync.Send(new { type = "loadFailed", loadId = state.LoadId });
+            Diagnostics.SyncDebug.Log($"Reported to server: loadFailed, load {state.LoadId} ({reason}).");
             _pluginLog.Information($"[RoomSync] Not loading room media (load {state.LoadId}): {reason}.");
         }
 
@@ -555,6 +621,7 @@ namespace XivMediaPlayer
             _roomSettleLoadId = 0;
             _roomReportedLoadId = loadId;
             _roomSync?.Send(new { type = "loaded", loadId });
+            Diagnostics.SyncDebug.Log($"Reported to server: loaded, load {loadId}.");
             _pluginLog.Information($"[RoomSync] Loaded room media (load {loadId}).");
         }
 
@@ -573,6 +640,7 @@ namespace XivMediaPlayer
             _roomReportedLoadId = loadId;
             SkipRoomLoad(loadId, RoomSkipReason.Failed);
             _roomSync?.Send(new { type = "loadFailed", loadId });
+            Diagnostics.SyncDebug.Log($"Reported to server: loadFailed, load {loadId} ({reason}).");
             _pluginLog.Warning($"[RoomSync] Could not load room media (load {loadId}): {reason}.");
         }
 
@@ -661,9 +729,18 @@ namespace XivMediaPlayer
         {
             var activeStream = _mediaManager?.ActiveStream;
             if (activeStream == null) return;
+            bool canPause = activeStream.CanPause;
+            bool isPlaying = activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing;
+            if (Diagnostics.SyncDebug.Enabled)
+            {
+                bool busy = activeStream.IsVlcBusy;
+                string pause = !canPause ? "not sent (cannot pause)" : !isPlaying ? "not needed (not playing)" : busy ? "sent, but VLC is busy (skipped)" : "sent";
+                Diagnostics.SyncDebug.Log($"Hold: VLC {activeStream.VlcState}, position {activeStream.Time} ms, room {positionMs} ms, "
+                    + $"CanPause {canPause}, busy {busy}, pause {pause}.");
+            }
             // VLC 3.0 stops an input that cannot pause when asked to pause it (some live streams): leave those.
-            if (!activeStream.CanPause) return;
-            if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing)
+            if (!canPause) return;
+            if (isPlaying)
             {
                 activeStream.Pause();
                 _roomPausedByRoom = true;
@@ -700,6 +777,7 @@ namespace XivMediaPlayer
                 if (!_roomPausedByRoom || _isIntentionallyPaused) return;
                 activeStream.Resume();
                 _roomPausedByRoom = false;
+                Diagnostics.SyncDebug.Log($"Start: resumed, VLC {activeStream.VlcState}, position {activeStream.Time} ms, room {state.PositionMs} ms.");
             }
 
             if (IsRoomHost && !justLoaded) return; // the host is the reference
@@ -719,7 +797,7 @@ namespace XivMediaPlayer
                     && Math.Abs(timeline - _roomLastJumpTimelineMs) <= RoomSyncSeekDetectMs) return;
                 _roomLastJumpAt = DateTime.UtcNow;
                 _roomLastJumpTimelineMs = timeline;
-                _pluginLog.Information($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, clock rtt {_roomSync.LastRoundTripMs} ms).");
+                Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, clock rtt {_roomSync.LastRoundTripMs} ms).");
                 SeekToMs(expected, syncToServer: false, userInitiated: false);
             }
         }
@@ -944,6 +1022,7 @@ namespace XivMediaPlayer
             bool bypassLock = IsHousingMenuOpen || _roomSync.LocationKey.StartsWith("zone_");
             long? position = positionMs.HasValue ? Math.Max(0, positionMs.Value) : null;
             _roomSync.Send(new { type, positionMs = position, bypassLock });
+            Diagnostics.SyncDebug.Log($"Reported to server: {type}, position {(position.HasValue ? position.Value + " ms" : "none")}.");
         }
 
         /// <summary>
