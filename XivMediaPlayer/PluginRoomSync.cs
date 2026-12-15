@@ -56,6 +56,11 @@ namespace XivMediaPlayer
         private bool _roomPausedByRoom;
         private DateTime _roomLastTick = DateTime.MinValue;
         private string _roomLastMembersLog = string.Empty;
+        /// <summary>Time of the last pause attempt while the room holds playback (the first one is HoldForRoom).</summary>
+        private DateTime _roomHoldLastAttempt = DateTime.MinValue;
+        private static readonly TimeSpan RoomSyncHoldRepeat = TimeSpan.FromMilliseconds(500);
+        /// <summary>Load, phase and position of the one seek the repeated hold made (null = none yet).</summary>
+        private (int LoadId, string Phase, long PositionMs)? _roomHoldSeekKey;
 
         /// <summary>A link this player pasted, until the room answers. Other room states are ignored meanwhile.</summary>
         private sealed class RoomOwnLoad
@@ -217,6 +222,7 @@ namespace XivMediaPlayer
                 UpdateRoomPendingLoad();
                 UpdateRoomSettle();
                 UpdateRoomScheduledStart();
+                UpdateRoomRepeatedHold();
                 UpdateRoomHostTick();
             }
             catch (Exception ex)
@@ -252,6 +258,7 @@ namespace XivMediaPlayer
             _roomSkipLoadId = 0;
             _roomOwnSeekMs = null;
             _roomHoldsPlayback = false;
+            _roomHoldSeekKey = null;
             _roomTvRequestLoadId = 0;
             _roomStopSentAt = null;
         }
@@ -729,6 +736,7 @@ namespace XivMediaPlayer
         {
             var activeStream = _mediaManager?.ActiveStream;
             if (activeStream == null) return;
+            _roomHoldLastAttempt = DateTime.UtcNow; // the first repeat comes 0.5 s later
             bool canPause = activeStream.CanPause;
             bool isPlaying = activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing;
             if (Diagnostics.SyncDebug.Enabled)
@@ -750,6 +758,61 @@ namespace XivMediaPlayer
                 SeekToMs(positionMs, syncToServer: false, userInitiated: false);
             }
             RefreshRoomHold();
+        }
+
+        /// <summary>
+        /// The first pause (HoldForRoom) is lost when VLC is busy or still opening. While the room holds playback,
+        /// ask again every 0.5 s if VLC still plays, and seek once if it stands paused at the wrong place.
+        /// </summary>
+        private void UpdateRoomRepeatedHold()
+        {
+            var state = _roomState;
+            if (_roomSync == null || state == null) return;
+            if (!_roomSync.IsConnected)
+            {
+                _roomHoldSeekKey = null; // allow a seek again after a disconnect
+                return;
+            }
+
+            RefreshRoomHold();
+            // 1. The room holds playback; with phase playing only before the start time (a small clock
+            //    correction must not pause a video that has just started).
+            if (!_roomHoldsPlayback) return;
+            if (state.Phase == "playing" && !_roomStartPending) return;
+            // 2. Connected (checked above): while disconnected Play works only on this screen and must not be undone.
+            // 3. Not starting up: no resolve, no pending load, a picture or a clock, and no start seek still to come.
+            var activeStream = _mediaManager?.ActiveStream;
+            if (activeStream == null || _isResolvingMedia || _roomPendingLoadId != 0 || !HasLoaded(activeStream)) return;
+            // 4. VLC 3.0 stops a source that cannot pause.
+            if (!activeStream.CanPause) return;
+            // 5. At least 0.5 s since the last attempt.
+            if (DateTime.UtcNow - _roomHoldLastAttempt < RoomSyncHoldRepeat) return;
+
+            var vlcState = activeStream.VlcState;
+            if (vlcState == LibVLCSharp.Shared.VLCState.Playing)
+            {
+                // Only Pause(): every seek makes VLC buffer again.
+                _roomHoldLastAttempt = DateTime.UtcNow;
+                bool busy = activeStream.IsVlcBusy;
+                activeStream.Pause();
+                _roomPausedByRoom = true; // without it ApplyRoomPlaying would not start the video itself
+                Diagnostics.SyncDebug.Log($"Hold again: VLC {vlcState}, position {activeStream.Time} ms, room {state.PositionMs} ms, "
+                    + $"CanPause True, busy {busy}, pause {(busy ? "sent, but VLC is busy (skipped)" : "sent")}.");
+                return;
+            }
+
+            if (vlcState != LibVLCSharp.Shared.VLCState.Paused) return;
+            if (!CanTimecodeSync() || Math.Abs(activeStream.Time - state.PositionMs) <= RoomSyncJumpThresholdMs) return;
+            // Our own seek waits for the server's answer: do not pull the bar back to the old place.
+            if (_roomOwnSeekMs != null && DateTime.UtcNow - _roomOwnSeekAt < RoomSyncAnswerTimeout) return;
+            // One seek per load, phase and room position.
+            var key = (state.LoadId, state.Phase, state.PositionMs);
+            if (_roomHoldSeekKey == key) return;
+            _roomHoldSeekKey = key;
+            _roomHoldLastAttempt = DateTime.UtcNow;
+            Diagnostics.SyncDebug.Log($"Hold again: VLC {vlcState}, position {activeStream.Time} ms, room {state.PositionMs} ms, "
+                + $"CanPause True, busy {activeStream.IsVlcBusy}, seek once to the room's position.");
+            SeekToMs(state.PositionMs, syncToServer: false, userInitiated: false);
         }
 
         /// <param name="justLoaded">Our video just finished loading: align it, also when we are the host.</param>
