@@ -94,6 +94,7 @@ namespace MediaPlayerCore {
     private long _cachedLengthMs;
     private float _cachedPosition;
     private bool _cachedSeekable;
+    private bool _cachedCanPause;
     private bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
 
     private void RunVlcBlocking(string what, Action action) {
@@ -237,6 +238,15 @@ namespace MediaPlayerCore {
 
     public bool IsLiveStream => _isLiveStream;
 
+    /// <summary>Whether VLC can pause the current source. VLC 3.0 stops one that cannot when paused.</summary>
+    public bool CanPause {
+      get {
+        if (_vlcPlayer == null) return false;
+        if (IsVlcBusy) return _cachedCanPause;
+        try { return _cachedCanPause = _vlcPlayer.CanPause; } catch { return false; }
+      }
+    }
+
     private int PrepareSabrResumeSeek(string mediaPath, int startTimeMs)
     {
       if (startTimeMs > 0 && YtDlpManager.IsSabrLocalFile(mediaPath))
@@ -284,7 +294,8 @@ namespace MediaPlayerCore {
       {
         _vlcPlayer.Time = seekMs;
         _bufferedWaveProvider?.ClearBuffer();
-        if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Paused)
+        if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Paused
+          && !(_parent.ShouldStayPaused?.Invoke() ?? false))
         {
           _vlcPlayer.SetPause(false);
         }

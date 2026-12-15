@@ -70,6 +70,9 @@ namespace XivMediaPlayer
         private long? _roomOwnSeekMs;
         private DateTime _roomOwnSeekAt;
 
+        /// <summary>The room holds our loaded video paused: nothing may start it by itself.</summary>
+        private volatile bool _roomHoldsPlayback;
+
         private bool IsRoomHost => _roomState != null
             && !string.IsNullOrEmpty(_roomState.HostOwnerId)
             && _roomState.HostOwnerId == _config.OwnerId;
@@ -117,7 +120,11 @@ namespace XivMediaPlayer
                     return;
                 }
             }
-            if (_roomSync == null) return;
+            if (_roomSync == null)
+            {
+                _roomHoldsPlayback = false;
+                return;
+            }
 
             int handled = 0;
             while (handled++ < 50 && _roomSync != null && _roomSync.TryDequeue(out var message))
@@ -142,6 +149,18 @@ namespace XivMediaPlayer
             {
                 _pluginLog.Error(ex, "[RoomSync] Update failed.");
             }
+            RefreshRoomHold();
+        }
+
+        private void RefreshRoomHold()
+        {
+            var state = _roomState;
+            // Never while loading: VLC has to start to show a first frame.
+            _roomHoldsPlayback = _roomSync != null && state != null && _roomOwnLoad == null
+                && _roomPendingLoadId != state.LoadId
+                && IsLocalStreamFor(state)
+                && (state.Phase == "waiting" || state.Phase == "paused"
+                    || (state.Phase == "playing" && _roomSync.SharedNowMs < state.AtServerMs));
         }
 
         private void DisconnectRoomSync()
@@ -157,6 +176,7 @@ namespace XivMediaPlayer
             _roomPausedByRoom = false;
             _roomSkipLoadId = 0;
             _roomOwnSeekMs = null;
+            _roomHoldsPlayback = false;
         }
 
         private string GetLocalPlayerHash()
@@ -466,6 +486,8 @@ namespace XivMediaPlayer
         {
             var activeStream = _mediaManager?.ActiveStream;
             if (activeStream == null) return;
+            // VLC 3.0 stops an input that cannot pause when asked to pause it (some live streams): leave those.
+            if (!activeStream.CanPause) return;
             if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing)
             {
                 activeStream.Pause();
@@ -475,6 +497,7 @@ namespace XivMediaPlayer
             {
                 SeekToMs(positionMs, syncToServer: false, userInitiated: false);
             }
+            RefreshRoomHold();
         }
 
         private void ApplyRoomPlaying(RoomSyncMessage state)

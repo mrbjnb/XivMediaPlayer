@@ -62,6 +62,9 @@ namespace MediaPlayerCore {
     /// <summary>Optional clamp for seek targets (e.g. SABR buffer frontier).</summary>
     public Func<long, long>? SeekTimeClamper { get; set; }
 
+    /// <summary>Returns true while the watch-together room holds the video paused.</summary>
+    public Func<bool>? ShouldStayPaused { get; set; }
+
     /// <summary>Returns true while a SABR local file is still downloading.</summary>
     public Func<string, bool>? IsSabrDownloadActive { get; set; }
 
