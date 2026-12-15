@@ -1557,6 +1557,10 @@ namespace XivMediaPlayer
             }
 
             BeginMediaLoad(); // a yt-dlp load still running must not replace this one
+            _isIntentionallyPaused = false; // a new video: an earlier pause was about the old one
+            // A fresh player, as on the yt-dlp path: a reused one still shows the old video for a moment,
+            // which would count as "loaded". (An FFmpeg stream is stopped by PlayStream itself.)
+            if (_mediaManager?.IsFFmpegPlaying != true) _mediaManager?.StopStream();
             if (userLoad) ShareRoomLoad(url, startTimeMs);
 
             _streamURLs = new string[] { url };

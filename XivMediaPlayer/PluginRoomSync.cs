@@ -89,6 +89,8 @@ namespace XivMediaPlayer
         private long _roomLastJumpTimelineMs;
         /// <summary>The load we asked the state for again after the TVs arrived (once per load).</summary>
         private int _roomTvRequestLoadId;
+        /// <summary>We sent Stop and the room is not idle yet for us.</summary>
+        private DateTime? _roomStopSentAt;
 
         /// <summary>The room holds our loaded video paused: nothing may start it by itself.</summary>
         private volatile bool _roomHoldsPlayback;
@@ -200,6 +202,7 @@ namespace XivMediaPlayer
             _roomOwnSeekMs = null;
             _roomHoldsPlayback = false;
             _roomTvRequestLoadId = 0;
+            _roomStopSentAt = null;
         }
 
         private string GetLocalPlayerHash()
@@ -226,6 +229,7 @@ namespace XivMediaPlayer
                 case "error":
                 {
                     var own = _roomOwnLoad;
+                    _roomStopSentAt = null; // a refused Stop: follow the room again
                     if (message.Code == "locked" || message.Code == "bad_request") _roomOwnLoad = null;
                     if (message.Code == "locked")
                     {
@@ -331,6 +335,13 @@ namespace XivMediaPlayer
                 {
                     return;
                 }
+            }
+
+            if (_roomStopSentAt is { } stoppedAt)
+            {
+                // Updates sent before the server saw our Stop must not start the video again.
+                if (state.Phase != "idle" && !welcome && DateTime.UtcNow - stoppedAt < RoomSyncAnswerTimeout) return;
+                _roomStopSentAt = null;
             }
 
             if (welcome && ResumeRoomAfterReconnect(previous, state)) return;
@@ -873,6 +884,7 @@ namespace XivMediaPlayer
             _roomStartPending = false;
             _roomPausedByRoom = false;
             _roomOwnSeekMs = null;
+            _roomStopSentAt = null;
             _roomOwnLoad = new RoomOwnLoad
             {
                 Key = key,
@@ -942,6 +954,7 @@ namespace XivMediaPlayer
             if (own?.SentAt != null || (state != null && state.Phase != "idle"))
             {
                 SendRoomControl("stop");
+                _roomStopSentAt = DateTime.UtcNow;
             }
         }
 
@@ -987,9 +1000,10 @@ namespace XivMediaPlayer
 
             if (!queueEmpty)
             {
-                // A friend's own local video in a running room goes on to the next one without sharing it.
-                bool share = !connected || IsRoomHost;
-                if (!share) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
+                // Someone else's running room, also while we are disconnected: go on without sharing.
+                bool share = state == null || state.Phase == "idle" || IsRoomHost;
+                // Connected, the next one is our own video and the room must not load over it.
+                if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
                 PlayNext(share);
                 return;
             }
