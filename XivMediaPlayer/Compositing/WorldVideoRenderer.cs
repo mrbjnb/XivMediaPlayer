@@ -650,12 +650,17 @@ namespace XivMediaPlayer.Compositing {
         float aspectDiff = MathF.Abs(quadAspect - videoAspect) / MathF.Max(quadAspect, videoAspect);
         
           if (aspectDiff > 0.005f && videoAspect > quadAspect) {
+              // Wider video: bars above and below. Move the top and bottom edges in; keep the whole picture.
               float scale = quadAspect / videoAspect;
               float offset = (1.0f - scale) * 0.5f;
-              uvTL.X = offset * uvRight;
-              uvBL.X = offset * uvRight;
-              uvTR.X = uvRight * (1.0f - offset);
-              uvBR.X = uvRight * (1.0f - offset);
+              Vector2 origTL = sTL;
+              Vector2 origTR = sTR;
+              Vector2 origBL = sBL;
+              Vector2 origBR = sBR;
+              sTL = Vector2.Lerp(origTL, origBL, offset);
+              sTR = Vector2.Lerp(origTR, origBR, offset);
+              sBL = Vector2.Lerp(origBL, origTL, offset);
+              sBR = Vector2.Lerp(origBR, origTR, offset);
             } else if (aspectDiff > 0.005f && videoAspect < quadAspect) {
               float scale = videoAspect / quadAspect;
               float offset = (1.0f - scale) * 0.5f;

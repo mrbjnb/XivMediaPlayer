@@ -483,13 +483,13 @@ float4 PS(VS_OUT input) : SV_TARGET {
             float aspectDiff = abs(tvAspect - VideoAspectRatio) / max(tvAspect, VideoAspectRatio);
             if (aspectDiff > 0.005) {
                 if (VideoAspectRatio > tvAspect) {
-                    // Video is wider than the TV. Pillarbox (side bars).
-                    float scale = tvAspect / VideoAspectRatio;
-                    sampleUV.x = (sampleUV.x - 0.5) * scale + 0.5;
-                } else {
-                    // Video is taller than the TV. Letterbox (top/bottom bars).
+                    // Video is wider than the TV. Letterbox (bars above and below): the whole picture stays visible.
                     float scale = VideoAspectRatio / tvAspect;
                     sampleUV.y = (sampleUV.y - 0.5) * scale + 0.5;
+                } else {
+                    // Video is narrower than the TV. Pillarbox (bars at the sides): the whole picture stays visible.
+                    float scale = tvAspect / VideoAspectRatio;
+                    sampleUV.x = (sampleUV.x - 0.5) * scale + 0.5;
                 }
             }
         }
@@ -544,7 +544,8 @@ float4 PS(VS_OUT input) : SV_TARGET {
 
   if (isInside && occlusion < 0.999 && LightingOnly < 0.5) {
       // Draw unoccluded TV
-      bool isOutOfBounds = (sampleUV.x < 0 || sampleUV.x > 1 || sampleUV.y < 0 || sampleUV.y > 1);
+      // sampleUV is already scaled by the edge values (the spare rows of the aligned buffer are not picture).
+      bool isOutOfBounds = (sampleUV.x < 0 || sampleUV.x > UVRightEdge || sampleUV.y < 0 || sampleUV.y > UVBottomEdge);
       
       if (isOutOfBounds && ShowScreensaver < 0.5) {
           color = float4(0, 0, 0, IsProjectorMode > 0.5 ? 0.0 : 1.0);
