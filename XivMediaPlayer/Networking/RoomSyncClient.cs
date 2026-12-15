@@ -187,7 +187,8 @@ namespace XivMediaPlayer.Networking
                         await pingTask.ConfigureAwait(false);
                     }
                 }
-                catch (OperationCanceledException)
+                // Only when we are closing: a keep-alive timeout also cancels the receive, and must reconnect.
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {
                     break;
                 }
