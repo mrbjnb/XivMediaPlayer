@@ -49,6 +49,13 @@ namespace MediaPlayerCore.YtDlp
         [JsonProperty("http_headers")]
         public Dictionary<string, string>? HttpHeaders { get; set; }
 
+        /// <summary>
+        /// Unix time (seconds, may have decimals) from which YouTube serves the link. Without ads it is only the time
+        /// of extraction. Absent for other sites.
+        /// </summary>
+        [JsonProperty("available_at")]
+        public double? AvailableAt { get; set; }
+
         /// <summary>The streams yt-dlp picked for the -f selector (video + audio, or one entry). Only with -j -f.</summary>
         [JsonProperty("requested_formats")]
         public List<YtDlpRequestedFormat>? RequestedFormats { get; set; }
@@ -82,7 +89,13 @@ namespace MediaPlayerCore.YtDlp
 
         [JsonProperty("http_headers")]
         public Dictionary<string, string>? HttpHeaders { get; set; }
+
+        [JsonProperty("available_at")]
+        public double? AvailableAt { get; set; }
     }
+
+    /// <summary>How the wait for fresh YouTube links ended.</summary>
+    public enum LinkWaitOutcome { Ready, StillRefused, Stopped, Cancelled }
 
     /// <summary>One caption file in yt-dlp's "subtitles" / "automatic_captions" lists (fork: NhaUwU).</summary>
     public class YtDlpSubtitleFormat
@@ -1085,6 +1098,68 @@ namespace MediaPlayerCore.YtDlp
                 // The older path runs next and reports a real failure itself.
                 System.Diagnostics.Debug.WriteLine($"[yt-dlp] Single-run resolve failed: {e.Message}");
                 return null;
+            }
+        }
+
+        private static readonly TimeSpan LinkWaitMinimum = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan LinkWaitMaximum = TimeSpan.FromSeconds(40);
+        private static readonly TimeSpan LinkWaitRetry = TimeSpan.FromMilliseconds(500);
+
+        /// <summary>
+        /// YouTube may refuse a fresh link (HTTP 403) for a moment. Asks for byte 0 of each stream link until all
+        /// answer 200/206. 403: asks again every 0.5 s, until available_at + 2 s (at least 5 s, at most 40 s after
+        /// this call starts). Any other answer or a network error stops the wait ("Stopped": go on as before).
+        /// Never logs links or headers.
+        /// </summary>
+        public async Task<(LinkWaitOutcome Outcome, double WaitedSeconds, int? LastStatus)> WaitForStreamLinksAsync(
+            YtDlpMetadata metadata,
+            string[] streamUrls,
+            Dictionary<string, string>? headers,
+            Func<bool> isCancelled)
+        {
+            double? availableAt = metadata.AvailableAt;
+            if (metadata.RequestedFormats != null)
+            {
+                foreach (var format in metadata.RequestedFormats)
+                {
+                    if (format.AvailableAt is { } value && (availableAt == null || value > availableAt)) availableAt = value;
+                }
+            }
+
+            TimeSpan limit = LinkWaitMinimum;
+            if (availableAt is { } at)
+            {
+                double untilSeconds = at + 2.0 - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+                limit = TimeSpan.FromSeconds(Math.Clamp(untilSeconds, LinkWaitMinimum.TotalSeconds, LinkWaitMaximum.TotalSeconds));
+            }
+
+            var watch = Stopwatch.StartNew();
+            var pending = new List<string>(streamUrls);
+            int? lastStatus = null;
+            while (true)
+            {
+                if (isCancelled()) return (LinkWaitOutcome.Cancelled, watch.Elapsed.TotalSeconds, lastStatus);
+
+                var refused = new List<string>();
+                foreach (string link in pending)
+                {
+                    lastStatus = await StreamProxy.Instance.ProbeFirstByteStatusAsync(link, headers).ConfigureAwait(false);
+                    if (lastStatus == 200 || lastStatus == 206) continue;
+                    if (lastStatus == 403)
+                    {
+                        refused.Add(link);
+                        continue;
+                    }
+                    return (LinkWaitOutcome.Stopped, watch.Elapsed.TotalSeconds, lastStatus);
+                }
+
+                if (isCancelled()) return (LinkWaitOutcome.Cancelled, watch.Elapsed.TotalSeconds, lastStatus);
+                pending = refused; // a link that was ready once is not asked again
+                if (pending.Count == 0) return (LinkWaitOutcome.Ready, watch.Elapsed.TotalSeconds, lastStatus);
+
+                TimeSpan remaining = limit - watch.Elapsed;
+                if (remaining <= TimeSpan.Zero) return (LinkWaitOutcome.StillRefused, watch.Elapsed.TotalSeconds, lastStatus);
+                await Task.Delay(remaining < LinkWaitRetry ? remaining : LinkWaitRetry).ConfigureAwait(false);
             }
         }
 

@@ -2420,6 +2420,39 @@ namespace XivMediaPlayer
                         }
                     }
 
+                    // YouTube may refuse a fresh link for a moment: wait until the links work (video and audio, VLC opens
+                    // the audio link directly), or use the older path.
+                    if (resolvedOnce && isYouTube && metadata != null && streamUrls != null && !metadata.IsLiveBroadcast
+                        && !streamUrls.Any(YtDlpManager.IsHlsStreamUrl))
+                    {
+                        var linkHeaders = _ytDlpManager.BuildPlaybackHeaders(
+                            metadata.HttpHeaders,
+                            _ytDlpManager.LastResolvedHttpHeaders,
+                            url);
+                        var wait = await _ytDlpManager.WaitForStreamLinksAsync(metadata, streamUrls, linkHeaders,
+                            () => resolutionId != _currentResolutionId || _disposed).ConfigureAwait(false);
+                        if (resolutionId != _currentResolutionId) return;
+
+                        switch (wait.Outcome)
+                        {
+                            case MediaPlayerCore.YtDlp.LinkWaitOutcome.Ready:
+                                Diagnostics.SyncDebug.Log($"Link ready after {wait.WaitedSeconds:0.0} s.");
+                                break;
+                            case MediaPlayerCore.YtDlp.LinkWaitOutcome.StillRefused:
+                                Diagnostics.SyncDebug.Log($"Link still refused (HTTP {wait.LastStatus}) after {wait.WaitedSeconds:0.0} s; using the old path.");
+                                _pluginLog.Info($"[yt-dlp] Link still refused (HTTP {wait.LastStatus}); using the old path.");
+                                // Same as the live case: forget the single-run result and use the older path.
+                                resolvedOnce = false;
+                                metadata = null;
+                                streamUrls = null;
+                                youTubeLiveProbe = null;
+                                break;
+                            default:
+                                Diagnostics.SyncDebug.Log($"Link wait stopped after {wait.WaitedSeconds:0.0} s ({(wait.LastStatus.HasValue ? "HTTP " + wait.LastStatus : "no answer")}); going on.");
+                                break;
+                        }
+                    }
+
                     if (isYouTube && !resolvedOnce)
                     {
                         youTubeLiveProbe = await _ytDlpManager.ProbeYouTubeLiveBroadcastAsync(url).ConfigureAwait(false);

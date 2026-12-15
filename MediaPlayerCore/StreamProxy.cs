@@ -384,6 +384,29 @@ namespace MediaPlayerCore
         public bool CheckUpstreamByteRanges(string mediaUrl, Dictionary<string, string>? headers)
             => SupportsUpstreamByteRanges(mediaUrl, headers);
 
+        /// <summary>
+        /// Asks for byte 0 of a link (same headers as the range check and the relay) and returns the HTTP status,
+        /// or null on a network error or timeout. Reads only the response headers; 10 s limit.
+        /// </summary>
+        public async Task<int?> ProbeFirstByteStatusAsync(string mediaUrl, Dictionary<string, string>? headers)
+        {
+            if (!mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return null;
+            try
+            {
+                using var client = CreateStreamingHttpClient(headers, mediaUrl);
+                client.Timeout = TimeSpan.FromSeconds(10);
+                using var request = new HttpRequestMessage(HttpMethod.Get, mediaUrl);
+                request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                return (int)response.StatusCode;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[StreamProxy] First-byte probe failed: {ex.GetType().Name}");
+                return null;
+            }
+        }
+
         private bool SupportsUpstreamByteRanges(string mediaUrl, Dictionary<string, string>? headers)
         {
             if (!mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
