@@ -99,7 +99,41 @@ namespace MediaPlayerCore {
     // Last playback time from VLC's TimeChanged event (or the start position). A plain field read, so it is
     // safe where asking VLC for the time is not (the end event). Used to resume after an early end.
     private long _lastKnownTimeMs;
-    public long LastKnownTimeMs => Interlocked.Read(ref _lastKnownTimeMs);
+    // VLC sends no time while it refills after a seek, so for 10 s after one the seek target counts too
+    // (a time event from before the seek can still arrive and overwrite the field).
+    private long _seekTargetMs;
+    private long _seekTick;
+    public long LastKnownTimeMs {
+      get {
+        long last = Interlocked.Read(ref _lastKnownTimeMs);
+        long tick = Interlocked.Read(ref _seekTick);
+        if (tick != 0 && Environment.TickCount64 - tick < 10000) {
+          return Math.Max(Interlocked.Read(ref _seekTargetMs), last);
+        }
+        return last;
+      }
+    }
+
+    // Time actually played since the last Play/ChangeVideoStream: steps between time events of up to 2 s,
+    // so seeks do not count.
+    private long _playedMs;
+    private long _prevTimeEventMs = -1;
+    public long PlayedMs => Interlocked.Read(ref _playedMs);
+
+    private void ResetTimeTracking(long startTimeMs) {
+      Interlocked.Exchange(ref _lastKnownTimeMs, Math.Max(0, startTimeMs));
+      Interlocked.Exchange(ref _seekTick, 0);
+      Interlocked.Exchange(ref _seekTargetMs, 0);
+      Interlocked.Exchange(ref _playedMs, 0);
+      Interlocked.Exchange(ref _prevTimeEventMs, -1);
+    }
+
+    private void OnTimeEvent(long timeMs) {
+      Interlocked.Exchange(ref _lastKnownTimeMs, timeMs);
+      long prev = Interlocked.Exchange(ref _prevTimeEventMs, timeMs);
+      long step = timeMs - prev;
+      if (prev >= 0 && step > 0 && step <= 2000) Interlocked.Add(ref _playedMs, step);
+    }
     private bool IsVlcBusy => Volatile.Read(ref _vlcBusy) > 0;
 
     private void RunVlcBlocking(string what, Action action) {
@@ -377,6 +411,8 @@ namespace MediaPlayerCore {
           if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Ended || _vlcPlayer.State == LibVLCSharp.Shared.VLCState.Stopped) {
             ChangeVideoStream(_soundPath, _width, (int)value);
           } else {
+            Interlocked.Exchange(ref _seekTargetMs, value);
+            Interlocked.Exchange(ref _seekTick, Math.Max(1, Environment.TickCount64));
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
           }
@@ -659,8 +695,8 @@ namespace MediaPlayerCore {
                 }
 
                 _vlcPlayer = new MediaPlayer(media);
-                Interlocked.Exchange(ref _lastKnownTimeMs, _isLiveStream ? 0 : Math.Max(0, startTimeMs));
-                _vlcPlayer.TimeChanged += (s, e) => Interlocked.Exchange(ref _lastKnownTimeMs, e.Time);
+                ResetTimeTracking(_isLiveStream ? 0 : startTimeMs);
+                _vlcPlayer.TimeChanged += (s, e) => OnTimeEvent(e.Time);
                 MediaDiagnostics.Event($"#{_diagId} VLC player created");
                 _vlcPlayer.Playing += (s, e) => { _diagVlc = "Playing"; MediaDiagnostics.Event($"#{_diagId} VLC Playing"); };
                 _vlcPlayer.Paused += (s, e) => { _diagVlc = "Paused"; MediaDiagnostics.Event($"#{_diagId} VLC Paused"); };
@@ -779,7 +815,7 @@ namespace MediaPlayerCore {
             } else {
               startTimeMs = PrepareSabrResumeSeek(soundPath, startTimeMs);
             }
-            Interlocked.Exchange(ref _lastKnownTimeMs, _isLiveStream ? 0 : Math.Max(0, startTimeMs));
+            ResetTimeTracking(_isLiveStream ? 0 : startTimeMs);
             if (!TryResolvePlaybackPath(ref soundPath))
             {
               return;

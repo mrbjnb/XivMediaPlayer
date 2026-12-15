@@ -1618,6 +1618,7 @@ namespace XivMediaPlayer
                 {
                     playUrl = MediaPlayerCore.StreamProxy.Instance.RegisterDirectMediaSession(playUrl, httpHeaders);
                 }
+                _currentMediaDurationMs = null; // the previous video's length must not apply
                 _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, startTimeMs, httpHeaders);
                 _lastStreamURL = url;
                 _currentStreamer = "Stream";

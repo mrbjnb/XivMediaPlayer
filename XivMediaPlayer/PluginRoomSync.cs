@@ -1051,7 +1051,6 @@ namespace XivMediaPlayer
         private const int EarlyEndMaxReloads = 2;
         private string _earlyEndUrl = "";
         private int _earlyEndReloads;
-        private long _earlyEndLastPositionMs;
 
         /// <summary>
         /// Logs where a video ended. When it stopped well before its length (a lost connection that VLC reports as a
@@ -1082,9 +1081,9 @@ namespace XivMediaPlayer
                 return false;
             }
 
-            if (url != _earlyEndUrl || lastPositionMs - _earlyEndLastPositionMs >= EarlyEndProgressMs)
+            if (url != _earlyEndUrl || stream.PlayedMs >= EarlyEndProgressMs)
             {
-                _earlyEndReloads = 0; // another video, or it played on for a while since the last reload
+                _earlyEndReloads = 0; // another video, or it really played for a while (seeks do not count)
             }
             _earlyEndUrl = url;
             if (_earlyEndReloads >= EarlyEndMaxReloads)
@@ -1094,7 +1093,6 @@ namespace XivMediaPlayer
             }
 
             _earlyEndReloads++;
-            _earlyEndLastPositionMs = lastPositionMs;
             _pluginLog.Warning($"[Media Player] Video ended early (reload {_earlyEndReloads} of {EarlyEndMaxReloads}); continuing from {FormatEndTime(lastPositionMs)}.");
             // shareToRoom false: nothing is sent to the room. ReloadMedia aligns the load with the room itself
             // (in a room the start jumps to the room's current time; alone it continues where it stopped).
