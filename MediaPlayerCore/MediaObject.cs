@@ -678,6 +678,7 @@ namespace MediaPlayerCore {
                   }
                 };
                 _vlcPlayer.EndReached += delegate {
+                  if (_retired) return; // replaced or stopped: not the current video
                   PlaybackFinished?.Invoke(this, "OK");
                 };
                 _vlcPlayer.EncounteredError += (s, e) => {

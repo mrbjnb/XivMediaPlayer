@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Threading;
 using Dalamud.Bindings.ImGui;
 using XivMediaPlayer.Networking;
 using XivMediaPlayer.Networking.Models;
@@ -39,6 +40,36 @@ namespace XivMediaPlayer
         private bool _roomPausedByRoom;
         private DateTime _roomLastTick = DateTime.MinValue;
 
+        /// <summary>A link this player pasted, until the room answers. Other room states are ignored meanwhile.</summary>
+        private sealed class RoomOwnLoad
+        {
+            public string Key = string.Empty;
+            public string Url = string.Empty;
+            public string PlaylistJson = string.Empty;
+            public long PositionMs;
+            public bool BypassLock;
+            public DateTime PastedAt;
+            /// <summary>Null while there is no connection to send it on.</summary>
+            public DateTime? SentAt;
+            /// <summary>The room's load when we sent it: the answer is a newer one.</summary>
+            public int AfterLoadId;
+        }
+
+        private RoomOwnLoad? _roomOwnLoad;
+        private static readonly TimeSpan RoomSyncAnswerTimeout = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan RoomSyncResendWindow = TimeSpan.FromSeconds(60);
+
+        private enum RoomSkipReason { Failed, Ended, Replaced }
+        /// <summary>A load this player must not load again by itself (0 = none). A new load clears it.</summary>
+        private int _roomSkipLoadId;
+        private RoomSkipReason _roomSkipReason;
+        /// <summary>The room's position when our video ended.</summary>
+        private long _roomSkipEndedAtMs;
+
+        /// <summary>Position of our own seek, until the server answers; older host updates must not pull us back.</summary>
+        private long? _roomOwnSeekMs;
+        private DateTime _roomOwnSeekAt;
+
         private bool IsRoomHost => _roomState != null
             && !string.IsNullOrEmpty(_roomState.HostOwnerId)
             && _roomState.HostOwnerId == _config.OwnerId;
@@ -57,6 +88,14 @@ namespace XivMediaPlayer
             string? key = CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
             if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key)) key = null;
             string serverUrl = _config.ServerUrl ?? string.Empty;
+
+            if (_roomOwnLoad != null && key != null && _roomOwnLoad.Key != key) _roomOwnLoad = null;
+            if (_roomOwnLoad?.SentAt is { } sentAt && DateTime.UtcNow - sentAt > RoomSyncAnswerTimeout)
+            {
+                _pluginLog.Warning("[RoomSync] No answer to the shared link. Following the room.");
+                _roomOwnLoad = null;
+                RequestRoomSyncState();
+            }
 
             if (_roomSync != null && (key == null || _roomSync.LocationKey != key || _roomSyncServerUrl != serverUrl))
             {
@@ -116,6 +155,8 @@ namespace XivMediaPlayer
             _roomReportedLoadId = 0;
             _roomStartPending = false;
             _roomPausedByRoom = false;
+            _roomSkipLoadId = 0;
+            _roomOwnSeekMs = null;
         }
 
         private string GetLocalPlayerHash()
@@ -140,19 +181,26 @@ namespace XivMediaPlayer
             switch (message.Type)
             {
                 case "error":
+                {
+                    var own = _roomOwnLoad;
+                    if (message.Code == "locked" || message.Code == "bad_request") _roomOwnLoad = null;
                     if (message.Code == "locked")
                     {
                         _isLocalDj = false;
                         _currentMediaOwnerId = string.Empty;
                         PrintErrorChat("[Media Player] Cannot share media: The TV in this room is locked by its owner.");
-                        MarkLocalPlaybackSyncProtected(_lastStreamURL);
+                        // A refused paste keeps playing for this player, even while it is still loading.
+                        if (own != null) MarkLocalPlaybackSyncProtected(own.Url, requireStream: false);
+                        else MarkLocalPlaybackSyncProtected(_lastStreamURL);
                         RequestRoomSyncState();
                     }
                     else
                     {
                         _pluginLog.Warning($"[RoomSync] Server error {message.Code}: {message.Message}");
+                        if (own != null) RequestRoomSyncState();
                     }
                     return;
+                }
                 case "members":
                     if (_roomState != null && message.LoadId == _roomState.LoadId)
                     {
@@ -167,18 +215,82 @@ namespace XivMediaPlayer
             }
         }
 
+        private static bool IsRoomLink(RoomSyncMessage state, string? url)
+        {
+            return !string.IsNullOrEmpty(url)
+                && !string.IsNullOrEmpty(state.Url)
+                && string.Equals(CleanUrl(url), CleanUrl(state.Url), StringComparison.Ordinal);
+        }
+
         private bool IsLocalStreamFor(RoomSyncMessage state)
         {
-            return _mediaManager?.ActiveStream != null
-                && !string.IsNullOrEmpty(_lastStreamURL)
-                && string.Equals(CleanUrl(_lastStreamURL), CleanUrl(state.Url), StringComparison.Ordinal);
+            return _mediaManager?.ActiveStream != null && IsRoomLink(state, _lastStreamURL);
+        }
+
+        /// <summary>The room state, when Play/Pause/Seek on this screen should act on the room.</summary>
+        private RoomSyncMessage? RoomControllingMyVideo()
+        {
+            var state = _roomState;
+            if (_roomSync == null || !_roomSync.IsConnected || state == null || state.Phase == "idle" || _roomOwnLoad != null) return null;
+
+            string? local = _isResolvingMedia ? _resolvingMediaUrl : _lastStreamURL;
+            if (string.IsNullOrEmpty(local)) return _mediaManager?.ActiveStream == null ? state : null;
+            return IsRoomLink(state, local) ? state : null;
+        }
+
+        private void SkipRoomLoad(int loadId, RoomSkipReason reason, long endedAtMs = 0)
+        {
+            _roomSkipLoadId = loadId;
+            _roomSkipReason = reason;
+            _roomSkipEndedAtMs = endedAtMs;
+        }
+
+        private bool IsAnswerTo(RoomOwnLoad own, RoomSyncMessage state)
+        {
+            return own.SentAt != null
+                && state.HostOwnerId == _config.OwnerId
+                && state.LoadId > own.AfterLoadId
+                && IsRoomLink(state, own.Url);
         }
 
         private void ApplyRoomState(RoomSyncMessage state)
         {
             if (_roomSync == null) return;
+
+            if (_roomOwnLoad is { } own)
+            {
+                if (IsAnswerTo(own, state))
+                {
+                    _roomOwnLoad = null;
+                }
+                else if (state.Type == "welcome")
+                {
+                    // (Re)connected with our link still waiting to go out.
+                    _roomState = state;
+                    if (state.Phase == "idle" || state.HostOwnerId == _config.OwnerId
+                        || DateTime.UtcNow - own.PastedAt < RoomSyncResendWindow)
+                    {
+                        SendRoomOwnLoad(own);
+                        return;
+                    }
+                    _roomOwnLoad = null;
+                    PrintChat("[Media Player] Your link was not shared: the room moved on while you were disconnected.");
+                }
+                else
+                {
+                    return;
+                }
+            }
+
             _roomState = state;
             _currentMediaOwnerId = state.HostOwnerId;
+
+            if (_roomOwnSeekMs is { } seekMs && state.HostOwnerId == _config.OwnerId
+                && Math.Abs(state.PositionMs - seekMs) <= RoomSyncJumpThresholdMs)
+            {
+                _roomOwnSeekMs = null; // the server has our seek
+            }
+            if (_roomSkipLoadId != 0 && state.LoadId != _roomSkipLoadId) _roomSkipLoadId = 0;
 
             if (!string.IsNullOrEmpty(state.HostOwnerId))
             {
@@ -267,6 +379,15 @@ namespace XivMediaPlayer
                     ApplyRoomPlaying(state);
                     break;
                 case "paused":
+                    if (IsRoomHost && _mediaManager?.ActiveStream is { } hostStream
+                        && hostStream.PlaybackState != NAudio.Wave.PlaybackState.Stopped)
+                    {
+                        // The room's pause, not a private one: the room may start this video again.
+                        _roomPausedByRoom = true;
+                        _isIntentionallyPaused = false;
+                    }
+                    HoldForRoom(state.PositionMs);
+                    break;
                 case "waiting":
                     HoldForRoom(state.PositionMs);
                     break;
@@ -384,6 +505,11 @@ namespace XivMediaPlayer
 
             if (IsRoomHost) return; // the host is the reference
 
+            if (_roomOwnSeekMs != null)
+            {
+                if (DateTime.UtcNow - _roomOwnSeekAt < RoomSyncAnswerTimeout) return;
+                _roomOwnSeekMs = null;
+            }
             if (!CanTimecodeSync()) return;
             long expected = ExpectedRoomPosition(state);
             long local = activeStream.Time;
@@ -401,6 +527,7 @@ namespace XivMediaPlayer
         {
             if (_roomPendingLoadId == 0) return;
             var state = _roomState;
+            if (_roomOwnLoad != null) return;
             if (_roomSync == null || state == null || state.LoadId != _roomPendingLoadId || state.Phase == "idle")
             {
                 _roomPendingLoadId = 0;
@@ -445,7 +572,7 @@ namespace XivMediaPlayer
         private void UpdateRoomScheduledStart()
         {
             var state = _roomState;
-            if (!_roomStartPending || _roomSync == null || state == null) return;
+            if (!_roomStartPending || _roomSync == null || state == null || _roomOwnLoad != null) return;
             if (state.Phase != "playing")
             {
                 _roomStartPending = false;
@@ -462,7 +589,7 @@ namespace XivMediaPlayer
         {
             var state = _roomState;
             if (_roomSync == null || state == null || !_isLocalDj || !IsRoomHost || state.Phase != "playing") return;
-            if (_roomStartPending || _lastStreamIsLive) return;
+            if (_roomStartPending || _lastStreamIsLive || _roomOwnLoad != null || _roomPendingLoadId == state.LoadId) return;
             if (DateTime.UtcNow - _roomLastTick < RoomSyncTickInterval) return;
 
             var activeStream = _mediaManager?.ActiveStream;
@@ -479,74 +606,155 @@ namespace XivMediaPlayer
             });
         }
 
-        // ---------- plugin → server ----------
+        // ---------- plugin → server (only for something the user did) ----------
 
-        /// <summary>Turns the plugin's old "push media state" into room messages.</summary>
-        private void SendRoomSyncControl(string key, string url, long timeMs, bool paused, string playlistJson,
-            double? durationMs, bool isBackgroundSync, bool isSeek)
+        /// <summary>A link the user chose: everyone in the area gets it now, at paste time.</summary>
+        private void ShareRoomLoad(string url, long startMs)
         {
-            if (isBackgroundSync) return; // the host's position goes out as a tick (UpdateRoomHostTick)
-            if (_roomSync == null || _roomSync.LocationKey != key)
+            string? key = CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
+            if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key)) return;
+
+            url = CleanUrl(url ?? string.Empty);
+            // Never share local files or local StreamProxy URLs.
+            bool shareable = !string.IsNullOrEmpty(url)
+                && (url.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    || url.StartsWith("rtmp", StringComparison.OrdinalIgnoreCase)
+                    || url.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase))
+                && !url.Contains("127.0.0.1");
+            if (!shareable)
             {
-                _pluginLog.Information($"[RoomSync] Not connected to {key}; media not shared yet.");
+                KeepLocalPlaybackFromRoom();
                 return;
             }
 
-            bool bypassLock = IsHousingMenuOpen || key.StartsWith("zone_");
-            long position = Math.Max(0, timeMs);
-            var state = _roomState;
+            _isLocalDj = true;
+            _currentMediaOwnerId = _config.OwnerId;
+            _roomPendingLoadId = 0;
+            _roomStartPending = false;
+            _roomPausedByRoom = false;
+            _roomOwnSeekMs = null;
+            _roomOwnLoad = new RoomOwnLoad
+            {
+                Key = key,
+                Url = url,
+                PlaylistJson = System.Text.Json.JsonSerializer.Serialize(_mediaQueue.ToArray()),
+                PositionMs = Math.Max(0, startMs),
+                BypassLock = IsHousingMenuOpen || key.StartsWith("zone_"),
+                PastedAt = DateTime.UtcNow,
+            };
 
-            if (string.IsNullOrEmpty(url))
+            if (_roomSync != null && _roomSync.LocationKey == key && _roomSync.IsConnected && _roomState != null)
             {
-                if (state != null && state.Phase != "idle")
-                {
-                    _roomSync.Send(new { type = "stop", bypassLock });
-                }
-                return;
+                SendRoomOwnLoad(_roomOwnLoad);
             }
-
-            bool newMedia = state == null || state.LoadId == 0 || state.Phase == "idle"
-                || !string.Equals(CleanUrl(state.Url ?? string.Empty), CleanUrl(url), StringComparison.Ordinal);
-            if (newMedia)
+            else
             {
-                _isLocalDj = true;
-                _roomSync.Send(new
-                {
-                    type = "load",
-                    url,
-                    title = _currentMediaTitle ?? string.Empty,
-                    durationMs = durationMs.HasValue ? (long?)Math.Round(durationMs.Value) : null,
-                    playlistJson,
-                    positionMs = position,
-                    bypassLock,
-                });
-                return;
+                PrintChat("[Media Player] Not connected to the sync server yet. The link is shared once connected.");
             }
-
-            if (isSeek)
-            {
-                _roomSync.Send(new { type = "seek", positionMs = position, bypassLock });
-                return;
-            }
-            if (paused)
-            {
-                if (state!.Phase != "paused") _roomSync.Send(new { type = "pause", positionMs = position, bypassLock });
-                return;
-            }
-            if (state!.Phase != "playing")
-            {
-                _roomSync.Send(new { type = "play", positionMs = position, bypassLock });
-            }
-            // Already playing with the same link (e.g. a queue edit): nothing to send.
         }
 
-        /// <summary>Host pressed Play while the room waits or is paused: let the server start everyone together.</summary>
-        private bool ShouldDeferHostResumeToRoom()
+        private void SendRoomOwnLoad(RoomOwnLoad own)
+        {
+            if (_roomSync == null) return;
+            own.AfterLoadId = _roomState?.LoadId ?? 0;
+            own.SentAt = DateTime.UtcNow;
+            _roomSync.Send(new
+            {
+                type = "load",
+                url = own.Url,
+                playlistJson = own.PlaylistJson,
+                positionMs = own.PositionMs,
+                bypassLock = own.BypassLock,
+            });
+        }
+
+        /// <summary>Something only this player sees (a local file): the room must not load its link over it.</summary>
+        private void KeepLocalPlaybackFromRoom()
+        {
+            _roomOwnLoad = null;
+            _roomPendingLoadId = 0;
+            _roomStartPending = false;
+            var state = _roomState;
+            if (_roomSync == null || state == null || state.Phase == "idle") return;
+            ReportRoomCannotLoad(state, "playing something only this player sees");
+            SkipRoomLoad(state.LoadId, RoomSkipReason.Replaced);
+        }
+
+        /// <summary>"play", "pause", "seek" or "stop".</summary>
+        private void SendRoomControl(string type, long? positionMs = null)
+        {
+            if (_roomSync == null) return;
+            bool bypassLock = IsHousingMenuOpen || _roomSync.LocationKey.StartsWith("zone_");
+            long? position = positionMs.HasValue ? Math.Max(0, positionMs.Value) : null;
+            _roomSync.Send(new { type, positionMs = position, bypassLock });
+        }
+
+        /// <summary>The user pressed Stop: it stops for everyone, also a link still on its way.</summary>
+        private void StopRoom()
+        {
+            var own = _roomOwnLoad;
+            _roomOwnLoad = null;
+            _roomPendingLoadId = 0;
+            _roomStartPending = false;
+            var state = _roomState;
+            if (own?.SentAt != null || (state != null && state.Phase != "idle"))
+            {
+                SendRoomControl("stop");
+            }
+        }
+
+        /// <summary>Our video was loaded again (refresh, retry, restart): hold or align it as the room says.</summary>
+        private void AlignReloadWithRoom(string url)
         {
             var state = _roomState;
-            return _roomSync != null && _roomSync.IsConnected && state != null && _isLocalDj
-                && (state.Phase == "waiting" || state.Phase == "paused")
-                && IsLocalStreamFor(state);
+            if (_roomSync == null || state == null || state.Phase == "idle" || _roomOwnLoad != null || !IsRoomLink(state, url)) return;
+            _roomPendingLoadId = 0;
+            BeginRoomPendingLoad(state.LoadId);
+        }
+
+        /// <summary>A video reached its end. The host moves on; a friend's early end changes nothing for others.</summary>
+        private void HandleVideoEnded(string source, int generation, int roomLoadId)
+        {
+            var state = _roomState;
+            // A newer video has started or is loading since the event fired: this end belongs to the old one.
+            if (generation != Volatile.Read(ref _mediaLoadGeneration) || roomLoadId != (state?.LoadId ?? 0) || _isResolvingMedia)
+            {
+                if (roomLoadId != 0) SkipRoomLoad(roomLoadId, RoomSkipReason.Replaced);
+                return;
+            }
+
+            bool connected = _roomSync != null && _roomSync.IsConnected && state != null && state.Phase != "idle";
+            bool roomVideo = connected && IsRoomLink(state!, _lastStreamURL);
+
+            if (!string.IsNullOrEmpty(_lastStreamURL))
+            {
+                _config.WatchHistory.Remove(_lastStreamURL);
+                _config.Save();
+            }
+            bool queueEmpty = _mediaQueue.Count == 0 || source == "Emulation";
+
+            if (roomVideo)
+            {
+                SkipRoomLoad(state!.LoadId, RoomSkipReason.Ended, ExpectedRoomPosition(state));
+                if (!IsRoomHost)
+                {
+                    ResetStreamValues(); // only here: the host decides what the room plays next
+                    return;
+                }
+            }
+
+            if (!queueEmpty)
+            {
+                // A friend's own local video in a running room goes on to the next one without sharing it.
+                bool share = !connected || IsRoomHost;
+                if (!share) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
+                PlayNext(share);
+                return;
+            }
+
+            if (roomVideo) SendRoomControl("stop");
+            ResetStreamValues();
+            SaveMediaStateForCurrentLocation(logSave: false);
         }
 
         /// <summary>A friend pressed Play after their own pause: jump once to the host's time.</summary>

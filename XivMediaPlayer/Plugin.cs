@@ -497,7 +497,6 @@ namespace XivMediaPlayer
         private bool _isDisposing;
 
         private DateTime _lastClipboardCheck = DateTime.MinValue;
-        private DateTime _lastServerSyncPush = DateTime.MinValue;
         private DateTime _lastHistoryUpdate = DateTime.MinValue;
         private DateTime? _deferredTerritoryChangeTime = null;
         private DateTime _lastServerSyncFetch = DateTime.MinValue;
@@ -1391,9 +1390,11 @@ namespace XivMediaPlayer
                     break;
 
                 case "stop":
+                    CancelPendingMediaLoad();
                     _mediaManager?.StopStream();
                     RestoreBgm();
-                    ResetStreamValues();
+                    ResetStreamValues(pushToServer: true);
+                    SaveMediaStateForCurrentLocation(logSave: false);
                     PrintVerbose("[Media Player] Stream stopped.");
                     break;
 
@@ -1479,9 +1480,10 @@ namespace XivMediaPlayer
             _controllerService.Start();
 
             // Start FFmpeg backend instead of VLC for extreme low latency
+            BeginMediaLoad();
             _mediaManager?.PlayFFmpegStream(rtsp);
             _lastStreamURL = rtsp;
-            _ = PushMediaToServerAsync(isBackgroundSync: false);
+            ShareRoomLoad(rtsp, 0);
         }
 
         internal void SendEmulationMouseState(float normX, float normY, float scroll, bool lmb, bool rmb)
@@ -1498,9 +1500,11 @@ namespace XivMediaPlayer
 
         #region Stream Management
 
-        private void TuneIntoStream(string url, MediaPlayerCore.IMediaGameObject audioGameObject, int startTimeMs = 0, Dictionary<string, string>? httpHeaders = null, bool isAutoSync = false)
+        private void TuneIntoStream(string url, MediaPlayerCore.IMediaGameObject audioGameObject, int startTimeMs = 0, Dictionary<string, string>? httpHeaders = null, bool isAutoSync = false, bool shareToRoom = true)
         {
             if (_disposed) return;
+            // Only a link the user chose is shared with the room and checked against the TV lock.
+            bool userLoad = shareToRoom && !isAutoSync;
 
             // Auto-detect Emulation Server URLs (e.g. rtsp://10.0.0.30:8554/live/screen_43815929)
             // Replace any backslashes with forward slashes (FFXIV chat/clipboard can mangle them)
@@ -1520,6 +1524,7 @@ namespace XivMediaPlayer
                     _controllerService.Start();
 
                     // Start FFmpeg backend instead of VLC for extreme low latency video and audio
+                    BeginMediaLoad();
                     _mediaManager?.PlayFFmpegStream(normalizedUrl, audioGameObject, true);
 
                     _lastStreamURL = normalizedUrl;
@@ -1528,9 +1533,9 @@ namespace XivMediaPlayer
                     _streamURLs = new string[] { normalizedUrl };
                     _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
 
-                    if (!isAutoSync)
+                    if (userLoad)
                     {
-                        _ = PushMediaToServerAsync(isBackgroundSync: false);
+                        ShareRoomLoad(normalizedUrl, 0);
                     }
                     _streamWasPlaying = true;
 
@@ -1544,11 +1549,14 @@ namespace XivMediaPlayer
 
             url = CleanUrl(url);
 
-            if (!isAutoSync && !CanControlCurrentTvPlayback())
+            if (userLoad && !CanControlCurrentTvPlayback())
             {
                 PrintErrorChat("[Media Player] Cannot play stream: The TV in this room is locked by its owner.");
                 return;
             }
+
+            BeginMediaLoad(); // a yt-dlp load still running must not replace this one
+            if (userLoad) ShareRoomLoad(url, startTimeMs);
 
             _streamURLs = new string[] { url };
             _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
@@ -1570,10 +1578,7 @@ namespace XivMediaPlayer
                   "\r\nUse \"/media stop\" to stop the stream.");
             }
 
-            if (!isAutoSync)
-            {
-                _ = PushMediaToServerAsync(isBackgroundSync: false);
-            }
+            SaveMediaStateForCurrentLocation(logSave: false);
             _streamWasPlaying = true;
             try
             {
@@ -1589,10 +1594,10 @@ namespace XivMediaPlayer
         }
 
         private bool _isResolvingMedia = false;
-        // A server poll can complete while yt-dlp is resolving. Keep one
-        // catch-up request so the initial stream is corrected as soon as VLC
-        // exists, instead of waiting for the next ten-second poll.
-        private volatile bool _serverSyncDeferredDuringResolution = false;
+        /// <summary>The link being resolved, while _isResolvingMedia.</summary>
+        private string? _resolvingMediaUrl;
+        /// <summary>Counts started loads, so a late "video ended" event can be told apart.</summary>
+        private int _mediaLoadGeneration;
         private string _mediaLoadingMessage = "";
         private bool _playbackHasRenderedFrames = false;
         private int _playbackEnsureAttempts = 0;
@@ -1966,6 +1971,36 @@ namespace XivMediaPlayer
                 : _sabrLoadingFormatPlain!;
         }
 
+        /// <summary>A yt-dlp load still running must not start after the user stopped, left or chose something else.</summary>
+        private void CancelPendingMediaLoad()
+        {
+            _currentResolutionId = Guid.NewGuid();
+            _isResolvingMedia = false;
+            _resolvingMediaUrl = null;
+            _mediaLoadingMessage = "";
+        }
+
+        /// <summary>A stream is about to start outside yt-dlp.</summary>
+        private void BeginMediaLoad()
+        {
+            CancelPendingMediaLoad();
+            Interlocked.Increment(ref _mediaLoadGeneration);
+        }
+
+        /// <summary>Loads the current link again (Play on a stopped stream, refresh, retry).</summary>
+        private void ReloadMedia(string url, int startTimeMs, bool shareToRoom)
+        {
+            if (YtDlpManager.IsUrlSupported(url) && _ytDlpManager.IsAvailable())
+            {
+                PlayRouted(url, CurrentAudioSource, startTimeMs, shareToRoom: shareToRoom);
+            }
+            else
+            {
+                TuneIntoStream(url, CurrentAudioSource, startTimeMs, shareToRoom: shareToRoom);
+            }
+            if (!shareToRoom) AlignReloadWithRoom(url);
+        }
+
         private void ResetPlaybackEnsureState()
         {
             _playbackEnsureAttempts = 0;
@@ -2096,7 +2131,7 @@ namespace XivMediaPlayer
             _ = session.StartAsync(pageUrl, channelLoginHint, cookiesPath);
         }
 
-        private void PlayRouted(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false)
+        private void PlayRouted(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true)
         {
             if (startTimeMs == 0 && (url.Contains("youtube.com") || url.Contains("youtu.be")))
             {
@@ -2107,14 +2142,14 @@ namespace XivMediaPlayer
 
             if (YtDlpManager.IsUrlSupported(url) && _ytDlpManager.IsAvailable())
             {
-                PlayViaYtDlp(url, audioGameObject, startTimeMs, isAutoSync);
+                PlayViaYtDlp(url, audioGameObject, startTimeMs, isAutoSync, shareToRoom);
             }
             else
             {
-                TuneIntoStream(url, audioGameObject, startTimeMs, null, isAutoSync);
+                TuneIntoStream(url, audioGameObject, startTimeMs, null, isAutoSync, shareToRoom);
             }
         }
-        private void PlayViaYtDlp(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false)
+        private void PlayViaYtDlp(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true)
         {
             if (_disposed) return;
             UpdateWatchHistory();
@@ -2125,10 +2160,11 @@ namespace XivMediaPlayer
             // Intercept local files or unsupported URLs and route them directly to TuneIntoStream
             if (!YtDlpManager.IsUrlSupported(url) || !_ytDlpManager.IsAvailable())
             {
-                TuneIntoStream(url, audioGameObject, startTimeMs, null, isAutoSync);
+                TuneIntoStream(url, audioGameObject, startTimeMs, null, isAutoSync, shareToRoom);
                 return;
             }
 
+            bool userLoad = shareToRoom && !isAutoSync;
             _isIntentionallyPaused = false;
             _lastUrlLoadTime = DateTime.UtcNow;
 
@@ -2138,7 +2174,7 @@ namespace XivMediaPlayer
             // But if it's a manual play, we ALLOW it to interrupt the current resolution!
             if (isAutoSync && _isResolvingMedia) return;
 
-            if (!isAutoSync && !CanControlCurrentTvPlayback())
+            if (userLoad && !CanControlCurrentTvPlayback())
             {
                 PrintErrorChat("[Media Player] Cannot play: The TV in this room is locked by its owner.");
                 return;
@@ -2155,14 +2191,11 @@ namespace XivMediaPlayer
                 }
             }
 
-            if (!isAutoSync)
-            {
-                _isLocalDj = true;
-                _currentMediaOwnerId = _config.OwnerId;
-            }
+            if (userLoad) ShareRoomLoad(url, startTimeMs);
 
             Guid resolutionId = Guid.NewGuid();
             _currentResolutionId = resolutionId;
+            Interlocked.Increment(ref _mediaLoadGeneration);
             _playbackHasRenderedFrames = false;
             ResetPlaybackEnsureState();
 
@@ -2208,10 +2241,7 @@ namespace XivMediaPlayer
 
                         PrintVerbose("[Media Player] Playing direct stream!\r\nUse \"/media video\" to toggle the video feed.\r\nUse \"/media stop\" to stop.");
 
-                        if (!isAutoSync)
-                        {
-                            _ = PushMediaToServerAsync(isBackgroundSync: false);
-                        }
+                        SaveMediaStateForCurrentLocation(logSave: false);
 
                         _streamWasPlaying = true;
                         try { MuteBgm(); } catch (Exception e) { _pluginLog.Warning(e, e.Message); }
@@ -2222,6 +2252,7 @@ namespace XivMediaPlayer
             }
 
             _isResolvingMedia = true;
+            _resolvingMediaUrl = url;
             _mediaLoadingMessage = "Preparing video...";
 
             Task.Run(async () =>
@@ -2238,7 +2269,7 @@ namespace XivMediaPlayer
 
                 try
                 {
-                    _lastStreamURL = url; // Save the original requested URL so PushMediaToServerAsync pushes it instead of the raw .m3u8
+                    _lastStreamURL = url; // Keep the original requested URL (saved and compared with the room), not the raw .m3u8
 
                     bool isYouTube = url.Contains("youtube.com") || url.Contains("youtu.be");
                     bool? youTubeLiveProbe = null;
@@ -2351,18 +2382,6 @@ namespace XivMediaPlayer
                             metadata = new MediaPlayerCore.YtDlp.YtDlpMetadata { HttpHeaders = cefResult.Headers };
                             _cefBrowserHandle = cefResult.BrowserHandle;
 
-                            if (!_isLocalDj && url != streamUrls[0] && startTimeMs < 5000)
-                            {
-                                _pluginLog.Information("[Social] Guest successfully resolved a raw Cef URL to a direct stream. Rescuing the host by pushing the .m3u8 back to the server!");
-                                string rescuedStreamUrl = streamUrls[0];
-                                EnqueueFrameworkAction(() =>
-                                {
-                                    _lastStreamURL = rescuedStreamUrl;
-                                    _isLocalDj = true;
-                                    _ = PushMediaToServerAsync(isBackgroundSync: false);
-                                });
-                            }
-
                             EnqueueFrameworkAction(() => PrintVerbose("[Media Player] Embedded browser successfully found stream URL."));
 
                             // Merge headers
@@ -2389,8 +2408,10 @@ namespace XivMediaPlayer
                             var fallbackHeaders = metadata?.HttpHeaders;
                             EnqueueFrameworkAction(() =>
                             {
+                                if (resolutionId != _currentResolutionId) return;
                                 PrintErrorChat("[Media Player] Failed to resolve URL natively. Trying direct playback...");
-                                TuneIntoStream(url, audioGameObject, startTimeMs, fallbackHeaders);
+                                // Already shared when it was pasted.
+                                TuneIntoStream(url, audioGameObject, startTimeMs, fallbackHeaders, isAutoSync, shareToRoom: false);
                             });
                             return;
                         }
@@ -2477,10 +2498,7 @@ namespace XivMediaPlayer
                             !string.IsNullOrEmpty(uploader) ? string.Format(Translate(" by {0}"), uploader) : "",
                             !string.IsNullOrEmpty(statusMsg) ? string.Format(Translate(" [{0}]"), statusMsg) : "");
 
-                        if (!isAutoSync)
-                        {
-                            _ = PushMediaToServerAsync(isBackgroundSync: false);
-                        }
+                        SaveMediaStateForCurrentLocation(logSave: false);
 
                         _streamWasPlaying = true;
                         try
@@ -2506,11 +2524,7 @@ namespace XivMediaPlayer
                     if (resolutionId == _currentResolutionId)
                     {
                         _isResolvingMedia = false;
-                        if (_serverSyncDeferredDuringResolution)
-                        {
-                            _serverSyncDeferredDuringResolution = false;
-                            EnqueueFrameworkAction(() => _ = FetchMediaFromServerAsync());
-                        }
+                        _resolvingMediaUrl = null;
                     }
                 }
             });
@@ -2556,6 +2570,9 @@ namespace XivMediaPlayer
         private void _mediaManager_OnPlaybackFinished(object? sender, string e)
         {
             PrintVerbose("[Media Player] Playback finished.");
+            // The event cannot say which stream ended, so remember what was current when it fired.
+            int generation = Volatile.Read(ref _mediaLoadGeneration);
+            int roomLoadId = _roomState?.LoadId ?? 0;
 
             if (_lastStreamIsLive && !_playbackHasRenderedFrames && _streamWasPlaying)
             {
@@ -2598,23 +2615,10 @@ namespace XivMediaPlayer
                 return;
             }
 
-            if (!string.IsNullOrEmpty(_lastStreamURL))
-            {
-                _config.WatchHistory.Remove(_lastStreamURL);
-                _config.Save();
-            }
-
-            if (_mediaQueue.Count == 0 || e == "Emulation")
-            {
-                ResetStreamValues();
-            }
-            else
-            {
-                PlayNext();
-            }
+            EnqueueFrameworkAction(() => HandleVideoEnded(e, generation, roomLoadId));
         }
 
-        private unsafe void ResetStreamValues(bool pushToServer = true)
+        private unsafe void ResetStreamValues(bool pushToServer = false)
         {
             _lastStreamObject = null;
             _streamURLs = null;
@@ -2653,8 +2657,9 @@ namespace XivMediaPlayer
                 _deferredBgmRestoreTime = DateTime.UtcNow.AddSeconds(1);
             }
 
+            // Only the user's Stop reaches the room.
             if (pushToServer) {
-                _ = PushMediaToServerAsync(isBackgroundSync: false);
+                StopRoom();
             }
         }
 
@@ -2667,6 +2672,8 @@ namespace XivMediaPlayer
             SaveMediaStateForCurrentLocation();
             _videoWindow.IsOpen = false;
             if (_screenSettingsWindow != null) _screenSettingsWindow.IsOpen = false;
+            CancelPendingMediaLoad();
+            _roomOwnLoad = null;
             _mediaManager?.CleanSounds();
             _mediaManager?.StopStream();
             ResetStreamValues(false);
@@ -2722,6 +2729,8 @@ namespace XivMediaPlayer
             ClearRoomPlacementState();
             RestoreScreenForCurrentLocation();
             _screenSettingsWindow?.SyncFromTransform();
+            CancelPendingMediaLoad();
+            _roomOwnLoad = null;
             _mediaManager?.StopStream();
             RestoreMediaForCurrentLocation();
             _lastServerSyncFetch = DateTime.MinValue;
@@ -4439,48 +4448,6 @@ namespace XivMediaPlayer
             }
         }
 
-        public Task PushMediaToServerAsync(bool isBackgroundSync, long? overrideTimeMs = null)
-        {
-            // Fork (NhaUwU): media sync goes over the live room connection now (PluginRoomSync.cs),
-            // not the original server's HTTP /media routes.
-            var key = CurrentTvPlacement?.LocationKey ?? _lastLocationKey;
-            if (string.IsNullOrEmpty(key) || !IsMediaSyncLocation(key)) return Task.CompletedTask;
-
-            var activeStream = _mediaManager?.ActiveStream;
-            string lastUrl = CleanUrl(_lastStreamURL ?? "");
-            string soundPath = activeStream?.SoundPath ?? "";
-            // Never let local StreamProxy URLs (e.g. http://127.0.0.1:xxxxx/stream.m3u8?sid=...) leak as fallback
-            if (soundPath.Contains("127.0.0.1")) soundPath = "";
-            long activeTime = overrideTimeMs ?? (long)(activeStream?.Time ?? 0);
-            var mediaQueueArray = _mediaQueue.ToArray();
-
-            // Don't share local files or local StreamProxy URLs
-            if (!string.IsNullOrEmpty(lastUrl) && !lastUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtmp", StringComparison.OrdinalIgnoreCase) && !lastUrl.StartsWith("rtsp", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
-            if (!string.IsNullOrEmpty(lastUrl) && lastUrl.Contains("127.0.0.1")) return Task.CompletedTask;
-            if (isBackgroundSync && string.IsNullOrEmpty(lastUrl) && string.IsNullOrEmpty(soundPath) && !_isResolvingMedia) return Task.CompletedTask;
-
-            string currentUrl = !string.IsNullOrEmpty(lastUrl) ? lastUrl : soundPath;
-
-            // Update local config immediately so we don't lose our place if we crash or the server is unavailable
-            var state = new RoomMediaState
-            {
-                CurrentUrl = currentUrl,
-                TimecodeMs = activeTime,
-                Playlist = new List<string>(mediaQueueArray)
-            };
-            if (!_config.RoomMediaStates.TryGetValue(key, out var existingState)
-                || !RoomMediaStatesEqual(existingState, state))
-            {
-                _config.RoomMediaStates[key] = state;
-                MarkConfigDirty();
-            }
-
-            SendRoomSyncControl(key, currentUrl, activeTime, _isIntentionallyPaused,
-                System.Text.Json.JsonSerializer.Serialize(mediaQueueArray), _currentMediaDurationMs,
-                isBackgroundSync, isSeek: overrideTimeMs.HasValue);
-            return Task.CompletedTask;
-        }
-
         private async Task FetchServerTimeAsync()
         {
             if (ServerClient == null) return;
@@ -4623,6 +4590,8 @@ namespace XivMediaPlayer
             if (_videoWindow != null) _videoWindow.IsOpen = false;
             if (_screenSettingsWindow != null) _screenSettingsWindow.IsOpen = false;
             if (_settingsWindow != null) _settingsWindow.IsOpen = false;
+            CancelPendingMediaLoad();
+            _roomOwnLoad = null;
             _mediaManager?.CleanSounds();
             ResetStreamValues();
         }
@@ -4684,6 +4653,7 @@ namespace XivMediaPlayer
                 {
                     _mediaManager?.StopStream();
                     ResetStreamValues();
+                    SaveMediaStateForCurrentLocation(logSave: false);
                 });
             }
         }
@@ -5133,7 +5103,6 @@ namespace XivMediaPlayer
                                     if (durationMs > 0)
                                     {
                                         SeekToMs((long)(seekProgress * durationMs));
-                                        _isLocalDj = true;
                                     }
                                 }
                             }
@@ -5156,7 +5125,7 @@ namespace XivMediaPlayer
                                     _isQueueMenuOpen = false;
                                 } else if (action == "clear") {
                                     _mediaQueue.Clear();
-                                    _ = PushMediaToServerAsync(false);
+                                    SaveMediaStateForCurrentLocation(logSave: false);
                                     _queueMenuTextureManager?.UpdateQueue(_mediaQueue,
                     string.IsNullOrEmpty(_currentMediaTitle) ? Translate("Nothing Playing") : _currentMediaTitle);
                                 } else if (action == "paste") {
@@ -5178,7 +5147,7 @@ namespace XivMediaPlayer
                                                 {
                                                     if (_playerObject != null) PlayRouted(_mediaQueue.Dequeue(), CurrentAudioSource);
                                                 }
-                                                else _ = PushMediaToServerAsync(false);
+                                                else SaveMediaStateForCurrentLocation(logSave: false);
                                                 _queueMenuTextureManager?.UpdateQueue(_mediaQueue,
                     string.IsNullOrEmpty(_currentMediaTitle) ? Translate("Nothing Playing") : _currentMediaTitle);
                                             });
@@ -5196,7 +5165,7 @@ namespace XivMediaPlayer
                                         if (idx >= 0 && idx < list.Count) {
                                             list.RemoveAt(idx);
                                             _mediaQueue = new Queue<string>(list);
-                                            _ = PushMediaToServerAsync(false);
+                                            SaveMediaStateForCurrentLocation(logSave: false);
                                             _queueMenuTextureManager?.UpdateQueue(_mediaQueue,
                     string.IsNullOrEmpty(_currentMediaTitle) ? Translate("Nothing Playing") : _currentMediaTitle);
                                         }
@@ -5777,9 +5746,9 @@ namespace XivMediaPlayer
 
         private static bool IsHlsStreamUrl(string url) => YtDlpManager.IsHlsStreamUrl(url);
 
-        private void MarkLocalPlaybackSyncProtected(string? url)
+        private void MarkLocalPlaybackSyncProtected(string? url, bool requireStream = true)
         {
-            if (string.IsNullOrEmpty(url) || _mediaManager?.ActiveStream == null) return;
+            if (string.IsNullOrEmpty(url) || (requireStream && _mediaManager?.ActiveStream == null)) return;
 
             _protectedLocalStreamUrl = CleanUrl(url);
             _localPlaybackSyncProtectionUntil = DateTime.UtcNow.AddSeconds(LocalPlaybackSyncProtectionSeconds);
@@ -5790,8 +5759,9 @@ namespace XivMediaPlayer
         {
             if (DateTime.UtcNow >= _localPlaybackSyncProtectionUntil) return false;
             if (string.IsNullOrEmpty(_protectedLocalStreamUrl)) return false;
-            if (string.IsNullOrEmpty(_lastStreamURL)) return false;
-            return CleanUrl(_lastStreamURL) == _protectedLocalStreamUrl;
+            string? local = _isResolvingMedia ? _resolvingMediaUrl : _lastStreamURL;
+            if (string.IsNullOrEmpty(local)) return false;
+            return CleanUrl(local) == _protectedLocalStreamUrl;
         }
 
         private void ClearLocalPlaybackSyncProtection()
@@ -6287,12 +6257,21 @@ namespace XivMediaPlayer
                 return;
             }
 
+            var room = userInitiated && syncToServer && !_lastStreamIsLive ? RoomControllingMyVideo() : null;
+            // A friend cannot move the video while the room still waits.
+            if (room != null && room.Phase == "waiting" && !IsRoomHost)
+            {
+                return;
+            }
+
             long clamped = ClampSeekTimeMs(targetMs);
             activeStream.Time = clamped;
 
-            if (syncToServer && _isLocalDj)
+            if (room != null)
             {
-                _ = PushMediaToServerAsync(isBackgroundSync: false, overrideTimeMs: clamped);
+                _roomOwnSeekMs = clamped;
+                _roomOwnSeekAt = DateTime.UtcNow;
+                SendRoomControl("seek", clamped); // the server makes the sender host
             }
         }
 
@@ -6422,6 +6401,7 @@ namespace XivMediaPlayer
             }
 
             PrintVerbose("[Media Player] Stopping media and clearing queue...");
+            CancelPendingMediaLoad();
             _mediaManager?.StopStream();
             _mediaQueue.Clear();
             ResetStreamValues(true);
@@ -6441,7 +6421,8 @@ namespace XivMediaPlayer
         public void TogglePlayPause()
         {
             var activeStream = _mediaManager?.ActiveStream;
-            if (activeStream == null)
+            var room = RoomControllingMyVideo(); // the room decides first: the host can start while nothing is loaded
+            if (activeStream == null && room == null)
             {
                 return;
             }
@@ -6451,48 +6432,61 @@ namespace XivMediaPlayer
                 return;
             }
 
+            bool stopped = activeStream != null
+                && activeStream.PlaybackState == NAudio.Wave.PlaybackState.Stopped
+                && !string.IsNullOrEmpty(_lastStreamURL);
+
+            if (room?.Phase == "waiting")
+            {
+                if (IsRoomHost) SendRoomControl("play");
+                else PrintChat("[Media Player] Waiting for everyone to load. Only the host can start early.");
+                return;
+            }
+            if (room?.Phase == "paused")
+            {
+                // Nothing resumes here yet: everyone starts together at the server's start time.
+                _isIntentionallyPaused = false;
+                _roomPausedByRoom = true;
+                SendRoomControl("play");
+                if (stopped) ReplayStoppedStream();
+                return;
+            }
+            if (room != null && _roomSync!.SharedNowMs < room.AtServerMs)
+            {
+                return; // about to start for everyone
+            }
+            if (activeStream == null)
+            {
+                return;
+            }
+
             if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing)
             {
                 activeStream.Pause();
                 _isIntentionallyPaused = true;
+                // The host pauses everyone; a friend's pause stays their own.
+                if (room != null && IsRoomHost) SendRoomControl("pause", _lastStreamIsLive ? null : activeStream.Time);
+            }
+            else if (stopped)
+            {
+                ReplayStoppedStream();
+                _isIntentionallyPaused = false;
             }
             else
             {
-                if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Stopped && !string.IsNullOrEmpty(_lastStreamURL))
-                {
-                    long resumeTime = activeStream.Time;
-                    _mediaManager?.StopStream();
-                    if (YtDlpManager.IsUrlSupported(_lastStreamURL) && _ytDlpManager.IsAvailable())
-                    {
-                        PlayRouted(_lastStreamURL, CurrentAudioSource, (int)resumeTime);
-                    }
-                    else
-                    {
-                        TuneIntoStream(_lastStreamURL, CurrentAudioSource, (int)resumeTime);
-                    }
-                    _isIntentionallyPaused = false;
-                    return;
-                }
-
-                if (ShouldDeferHostResumeToRoom())
-                {
-                    // Host pressed Play while the room waits or is paused: everyone starts together
-                    // at the server's start time instead of the host starting alone (fork: NhaUwU).
-                    _isIntentionallyPaused = false;
-                    _roomPausedByRoom = true;
-                }
-                else
-                {
-                    activeStream.Resume();
-                    _isIntentionallyPaused = false;
-                    OnLocalResumeForRoomSync();
-                }
+                activeStream.Resume();
+                _isIntentionallyPaused = false;
+                OnLocalResumeForRoomSync();
             }
+        }
 
-            if (_isLocalDj)
-            {
-                _ = PushMediaToServerAsync(isBackgroundSync: false);
-            }
+        private void ReplayStoppedStream()
+        {
+            long resumeTime = _mediaManager?.ActiveStream?.Time ?? 0;
+            string url = _lastStreamURL;
+            _mediaManager?.StopStream();
+            bool roomHasIt = _roomState != null && _roomState.Phase != "idle" && IsRoomLink(_roomState, url);
+            ReloadMedia(url, (int)resumeTime, shareToRoom: !roomHasIt);
         }
 
         /// <summary>
@@ -6504,7 +6498,9 @@ namespace XivMediaPlayer
         /// Plays the next track from the media queue.
         /// If shuffle is enabled, picks a random track from the queue.
         /// </summary>
-        public void PlayNext()
+        public void PlayNext() => PlayNext(shareToRoom: true);
+
+        private void PlayNext(bool shareToRoom)
         {
             if (!CanControlCurrentTvPlayback())
             {
@@ -6535,7 +6531,7 @@ namespace XivMediaPlayer
             }
 
             PrintVerboseFormat("[Media Player] Playing next: {0}", nextUrl);
-            PlayRouted(nextUrl, CurrentAudioSource);
+            PlayRouted(nextUrl, CurrentAudioSource, shareToRoom: shareToRoom);
         }
 
         /// <summary>
@@ -6619,15 +6615,7 @@ namespace XivMediaPlayer
 
             PrintVerbose("[Media Player] Refreshing media...");
             _mediaManager?.StopStream();
-            
-            if (YtDlpManager.IsUrlSupported(_lastStreamURL) && _ytDlpManager.IsAvailable())
-            {
-                PlayRouted(_lastStreamURL, CurrentAudioSource, currentTimeMs);
-            }
-            else
-            {
-                TuneIntoStream(_lastStreamURL, CurrentAudioSource, currentTimeMs);
-            }
+            ReloadMedia(_lastStreamURL, currentTimeMs, shareToRoom: false);
         }
 
         /// <summary>
@@ -6682,7 +6670,8 @@ namespace XivMediaPlayer
             if (!string.IsNullOrEmpty(savedUrl) && _playerObject != null)
             {
                 PrintVerbose("[Media Player] Resuming playback...");
-                PlayRouted(savedUrl, CurrentAudioSource, savedTimeMs);
+                PlayRouted(savedUrl, CurrentAudioSource, savedTimeMs, shareToRoom: false);
+                AlignReloadWithRoom(savedUrl);
             }
             else
             {
