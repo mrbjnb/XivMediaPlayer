@@ -164,6 +164,8 @@ namespace XivMediaPlayer.Networking
             {
                 var socket = new ClientWebSocket();
                 socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+                // Notice a dead connection: close it if a ping goes unanswered (the server's edge answers them).
+                socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
                 _socket = socket;
                 try
                 {
@@ -172,9 +174,18 @@ namespace XivMediaPlayer.Networking
                     attempt = 0;
                     lock (_clockLock) { _clockSamples.Clear(); _clockSampleCount = 0; }
 
-                    var pingTask = PingLoopAsync(socket);
-                    await ReceiveLoopAsync(socket).ConfigureAwait(false);
-                    await pingTask.ConfigureAwait(false);
+                    // The ping loop ends with this connection, not up to 30 s later.
+                    using var connection = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                    var pingTask = PingLoopAsync(socket, connection.Token);
+                    try
+                    {
+                        await ReceiveLoopAsync(socket).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        connection.Cancel();
+                        await pingTask.ConfigureAwait(false);
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -246,6 +257,11 @@ namespace XivMediaPlayer.Networking
                 HandlePong(message);
                 return;
             }
+            // Until the first pong, the server's own time in the message is the best clock there is.
+            if (!HasClock && message.ServerTime > 0)
+            {
+                lock (_clockLock) _clockOffsetMs = message.ServerTime - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
             _incoming.Enqueue(message);
         }
 
@@ -270,11 +286,11 @@ namespace XivMediaPlayer.Networking
             }
         }
 
-        private async Task PingLoopAsync(ClientWebSocket socket)
+        private async Task PingLoopAsync(ClientWebSocket socket, CancellationToken connection)
         {
             try
             {
-                while (socket.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+                while (socket.State == WebSocketState.Open && !connection.IsCancellationRequested)
                 {
                     long t1 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     await SendTextAsync(JsonSerializer.Serialize(new { type = "ping", t1 }, JsonOptions)).ConfigureAwait(false);
@@ -282,7 +298,7 @@ namespace XivMediaPlayer.Networking
                     int samples;
                     lock (_clockLock) samples = _clockSampleCount;
                     var wait = samples < FastPingSamples ? FastPingInterval : SlowPingInterval;
-                    await Task.Delay(wait, _cts.Token).ConfigureAwait(false);
+                    await Task.Delay(wait, connection).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)

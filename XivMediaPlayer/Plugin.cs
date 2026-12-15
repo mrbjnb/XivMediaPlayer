@@ -4234,6 +4234,8 @@ namespace XivMediaPlayer
                     ApplyBannerPlacementToRenderer(CurrentBannerPlacement);
                     _screenSettingsWindow?.SyncFromTransform();
                 }
+
+                RequestRoomStateIfTvsArrived();
             });
         }
 
@@ -4609,6 +4611,7 @@ namespace XivMediaPlayer
             if (_settingsWindow != null) _settingsWindow.IsOpen = false;
             CancelPendingMediaLoad();
             _roomOwnLoad = null;
+            DisconnectRoomSync();
             _mediaManager?.CleanSounds();
             ResetStreamValues();
         }
