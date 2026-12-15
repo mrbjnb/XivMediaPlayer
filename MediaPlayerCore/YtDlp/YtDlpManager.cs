@@ -1064,7 +1064,20 @@ namespace MediaPlayerCore.YtDlp
                     return null;
                 }
 
-                LastResolvedHttpHeaders = info.HttpHeaders != null && info.HttpHeaders.Count > 0 ? info.HttpHeaders : null;
+                // With separate video and audio, the site's own headers sit in each requested_formats entry; the
+                // merged top level only has general ones. Start from the top level, let the first stream override.
+                var headers = new Dictionary<string, string>();
+                if (info.HttpHeaders != null)
+                {
+                    foreach (var kvp in info.HttpHeaders) headers[kvp.Key] = kvp.Value;
+                }
+                var firstHeaders = info.RequestedFormats?.FirstOrDefault()?.HttpHeaders;
+                if (firstHeaders != null)
+                {
+                    foreach (var kvp in firstHeaders) headers[kvp.Key] = kvp.Value;
+                }
+                info.HttpHeaders = headers.Count > 0 ? headers : null;
+                LastResolvedHttpHeaders = info.HttpHeaders;
                 return (info, streamUrls);
             }
             catch (Exception e)

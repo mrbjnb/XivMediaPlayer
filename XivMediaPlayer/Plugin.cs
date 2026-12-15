@@ -2360,7 +2360,11 @@ namespace XivMediaPlayer
                     {
                         var once = await _ytDlpManager.ResolveOnceAsync(url).ConfigureAwait(false);
                         if (resolutionId != _currentResolutionId) return;
-                        if (once != null)
+                        if (once == null)
+                        {
+                            _pluginLog.Info("[yt-dlp] Single run gave no links; using the old path.");
+                        }
+                        else
                         {
                             metadata = once.Value.Metadata;
                             streamUrls = once.Value.StreamUrls;
@@ -2567,7 +2571,7 @@ namespace XivMediaPlayer
                     // The byte-range check sends web requests; run it here, not on the game thread.
                     bool? rangeSupport = null;
                     if (!isLive && resolvedStreamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-                        && !resolvedStreamUrl.Contains("127.0.0.1") && !YtDlpManager.IsHlsStreamUrl(resolvedStreamUrl))
+                        && !resolvedStreamUrl.Contains("127.0.0.1"))
                     {
                         rangeSupport = MediaPlayerCore.StreamProxy.Instance.CheckUpstreamByteRanges(resolvedStreamUrl, resolvedHeaders);
                         if (resolutionId != _currentResolutionId) return;

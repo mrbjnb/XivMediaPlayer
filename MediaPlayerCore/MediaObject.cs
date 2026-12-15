@@ -1038,7 +1038,7 @@ namespace MediaPlayerCore {
 
       /// <summary>
       /// The visible picture size from VLC, if it is within 127 of the buffer size (VLC rounds some sizes up,
-      /// e.g. AV1 to a multiple of 128). Falls back to the buffer size. Never blocks the callback for long.
+      /// e.g. AV1 to a multiple of 128). Falls back to the buffer size. 
       /// </summary>
       private void TryGetVisibleVideoSize(uint bufferWidth, uint bufferHeight, out uint width, out uint height) {
         width = bufferWidth;
@@ -1048,16 +1048,9 @@ namespace MediaPlayerCore {
           if (player == null) return;
 
           uint sizeW = 0, sizeH = 0;
-          bool ok = false;
-          // Run on another thread: if VLC holds a lock the callback is inside of, only this wait times out.
-          var query = Task.Run(() => {
-            uint w = 0, h = 0;
-            bool got = player.Size(0, ref w, ref h);
-            return (got, w, h);
-          });
-          if (query.Wait(250)) {
-            (ok, sizeW, sizeH) = query.Result;
-          }
+          // Direct call: Size() only takes the media item's lock for a short copy, and stopping the player
+          // waits for this callback, so the player cannot be freed under it.
+          bool ok = player.Size(0, ref sizeW, ref sizeH);
           if (!ok || sizeW == 0 || sizeH == 0) {
             MediaDiagnostics.Event($"#{_diagId} visible size unavailable (buffer {bufferWidth}x{bufferHeight})");
             return;
