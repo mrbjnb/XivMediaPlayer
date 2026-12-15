@@ -578,7 +578,10 @@ namespace XivMediaPlayer
         /// <summary>The Refresh button also tries a link that failed or ended here once more.</summary>
         private void RetryRoomLoad()
         {
-            if (_roomSkipLoadId == 0 || _roomSkipReason == RoomSkipReason.Replaced) return;
+            if (_roomSkipLoadId == 0) return;
+            // A private video still on the screen is what Refresh reloads; with an empty screen, load the room's.
+            if (_roomSkipReason == RoomSkipReason.Replaced
+                && (_isResolvingMedia || _mediaManager?.ActiveStream != null || _mediaManager?.IsFFmpegPlaying == true)) return;
             _roomSkipLoadId = 0;
             RequestRoomSyncState();
         }
@@ -942,7 +945,10 @@ namespace XivMediaPlayer
             _roomSync.Send(new { type, positionMs = position, bypassLock });
         }
 
-        /// <summary>The user pressed Stop: it stops for everyone, also a link still on its way.</summary>
+        /// <summary>
+        /// The user pressed Stop: it stops for everyone, unless the video on this screen is a private one.
+        /// Call it before anything is cleared, so we still know what was on the screen.
+        /// </summary>
         private void StopRoom()
         {
             var own = _roomOwnLoad;
@@ -950,12 +956,29 @@ namespace XivMediaPlayer
             _roomPendingLoadId = 0;
             _roomSettleLoadId = 0;
             _roomStartPending = false;
-            var state = _roomState;
-            if (own?.SentAt != null || (state != null && state.Phase != "idle"))
+
+            // Read after clearing our own load: with it set, nothing controls the room.
+            var room = RoomControllingMyVideo();
+            string? local = _isResolvingMedia ? _resolvingMediaUrl : _lastStreamURL;
+            bool replaced = room != null && _roomSkipLoadId == room.LoadId && _roomSkipReason == RoomSkipReason.Replaced
+                && !IsRoomLink(room, local);
+            if (own?.SentAt != null || (room != null && !replaced))
             {
                 SendRoomControl("stop");
                 _roomStopSentAt = DateTime.UtcNow;
             }
+            else
+            {
+                NoteOnlyOwnVideoStopped(local);
+            }
+        }
+
+        /// <summary>A private video was stopped or ran out while the room keeps playing: say how to get back.</summary>
+        private void NoteOnlyOwnVideoStopped(string? url)
+        {
+            var state = _roomState;
+            if (state == null || state.Phase == "idle" || string.IsNullOrEmpty(url) || IsRoomLink(state, url)) return;
+            PrintChat("[Media Player] Only your own video stopped. Press Refresh to watch the room's video.");
         }
 
         /// <summary>Our video was loaded again (refresh, retry, restart): hold or align it as the room says.</summary>
@@ -963,7 +986,11 @@ namespace XivMediaPlayer
         {
             var state = _roomState;
             if (_roomSync == null || state == null || state.Phase == "idle" || _roomOwnLoad != null || !IsRoomLink(state, url)) return;
-            _roomPendingLoadId = 0;
+            if (_roomPendingLoadId == state.LoadId)
+            {
+                _roomNoStreamSince = null; // a retry keeps the 60 s the load already has
+                return;
+            }
             BeginRoomPendingLoad(state.LoadId);
         }
 
@@ -1000,8 +1027,10 @@ namespace XivMediaPlayer
 
             if (!queueEmpty)
             {
-                // Someone else's running room, also while we are disconnected: go on without sharing.
-                bool share = state == null || state.Phase == "idle" || IsRoomHost;
+                // In a running room (also while we are disconnected) only the host's room video moves it on:
+                // someone else's room, or a private video, goes on without sharing.
+                bool share = state == null || state.Phase == "idle"
+                    || (IsRoomHost && IsRoomLink(state, _lastStreamURL));
                 // Connected, the next one is our own video and the room must not load over it.
                 if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
                 PlayNext(share);
@@ -1009,6 +1038,7 @@ namespace XivMediaPlayer
             }
 
             if (roomVideo) SendRoomControl("stop");
+            else NoteOnlyOwnVideoStopped(_lastStreamURL);
             ResetStreamValues();
             SaveMediaStateForCurrentLocation(logSave: false);
         }

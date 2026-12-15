@@ -1391,10 +1391,11 @@ namespace XivMediaPlayer
                     break;
 
                 case "stop":
+                    StopRoom(); // first: it needs to know what was on the screen
                     CancelPendingMediaLoad();
                     _mediaManager?.StopStream();
                     RestoreBgm();
-                    ResetStreamValues(pushToServer: true);
+                    ResetStreamValues();
                     SaveMediaStateForCurrentLocation(logSave: false);
                     PrintVerbose("[Media Player] Stream stopped.");
                     break;
@@ -2636,7 +2637,7 @@ namespace XivMediaPlayer
             EnqueueFrameworkAction(() => HandleVideoEnded(e, generation, roomLoadId));
         }
 
-        private unsafe void ResetStreamValues(bool pushToServer = false)
+        private unsafe void ResetStreamValues()
         {
             _lastStreamObject = null;
             _streamURLs = null;
@@ -2674,11 +2675,6 @@ namespace XivMediaPlayer
             {
                 _deferredBgmRestoreTime = DateTime.UtcNow.AddSeconds(1);
             }
-
-            // Only the user's Stop reaches the room.
-            if (pushToServer) {
-                StopRoom();
-            }
         }
 
         #endregion
@@ -2694,7 +2690,7 @@ namespace XivMediaPlayer
             _roomOwnLoad = null;
             _mediaManager?.CleanSounds();
             _mediaManager?.StopStream();
-            ResetStreamValues(false);
+            ResetStreamValues();
             ClearRoomPlacementState();
             _lastGridLocationKey = string.Empty;
             _lastServerSyncFetch = DateTime.MinValue;
@@ -6426,10 +6422,11 @@ namespace XivMediaPlayer
             }
 
             PrintVerbose("[Media Player] Stopping media and clearing queue...");
+            StopRoom(); // first: it needs to know what was on the screen
             CancelPendingMediaLoad();
             _mediaManager?.StopStream();
             _mediaQueue.Clear();
-            ResetStreamValues(true);
+            ResetStreamValues();
 
             // Clear the saved room state so it doesn't auto-resume next time we enter
             var key = CurrentTvPlacement?.LocationKey ?? GetLocationKey();
