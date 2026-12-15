@@ -2176,9 +2176,9 @@ namespace XivMediaPlayer
 
             if (url != _lastStreamURL) _mediaErrorCount = 0;
 
-            // If it's an auto-sync and we're already resolving something, ignore it to prevent spam.
-            // But if it's a manual play, we ALLOW it to interrupt the current resolution!
-            if (isAutoSync && _isResolvingMedia) return;
+            // An automatic load of the link we are already resolving is ignored, to prevent spam.
+            // A different link interrupts, as a manual play does.
+            if (isAutoSync && _isResolvingMedia && _resolvingMediaUrl == url) return;
 
             if (userLoad && !CanControlCurrentTvPlayback())
             {
@@ -2210,9 +2210,19 @@ namespace XivMediaPlayer
             if (urlWithoutQuery.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                 urlWithoutQuery.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
             {
+                _isResolvingMedia = true;
+                _resolvingMediaUrl = url;
+                _mediaLoadingMessage = "Preparing video...";
                 Task.Run(async () =>
                 {
-                    await TeardownPlaybackForMediaSwitchAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await TeardownPlaybackForMediaSwitchAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                    {
+                        _pluginLog.Warning(e, "[Media Player] Could not stop the previous video.");
+                    }
                     if (resolutionId != _currentResolutionId) return;
 
                     EnqueueFrameworkAction(() =>
@@ -2238,9 +2248,10 @@ namespace XivMediaPlayer
                             }
                         }
 
-                        _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, startTimeMs, null);
-
                         _currentMediaDurationMs = null;
+                        int directStartMs = _lastStreamIsLive ? startTimeMs : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
+                        _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, directStartMs, null);
+
                         _currentStreamer = "Direct Stream";
                         _currentMediaTitle = "Direct Stream";
                         _currentCaptions = null;
@@ -2252,6 +2263,7 @@ namespace XivMediaPlayer
                         _streamWasPlaying = true;
                         try { MuteBgm(); } catch (Exception e) { _pluginLog.Warning(e, e.Message); }
                         _isResolvingMedia = false;
+                        _resolvingMediaUrl = null;
                     });
                 });
                 return;
@@ -2466,11 +2478,8 @@ namespace XivMediaPlayer
                         _streamURLs = new string[] { resolvedStreamUrl };
                         _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
 
-                        int finalStartTimeMs = isLive ? 0 : startTimeMs;
-                        if (isAutoSync && !isLive)
-                        {
-                            finalStartTimeMs += (int)(DateTime.UtcNow - resolutionStartTime).TotalMilliseconds;
-                        }
+                        _currentMediaDurationMs = resolvedDurationMs; // the room's position is capped by it
+                        int finalStartTimeMs = isLive ? 0 : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
 
                         if (isLive)
                         {
@@ -2494,7 +2503,6 @@ namespace XivMediaPlayer
                         }
 
                         _lastStreamURL = url;
-                        _currentMediaDurationMs = resolvedDurationMs;
                         _currentStreamer = !string.IsNullOrEmpty(uploader) ? uploader : title;
                         _currentMediaTitle = title;
                         _currentCaptions = captionLists;
@@ -4438,6 +4446,9 @@ namespace XivMediaPlayer
                     }
                 }
 
+                // Never over something the user just pasted, or a link already loading.
+                if (_isResolvingMedia || _roomOwnLoad != null) return;
+
                 // Start playback if there was a URL and auto resume is enabled
                 if (_config.AutoResumeMedia && !string.IsNullOrEmpty(state.CurrentUrl) && _playerObject != null)
                 {
@@ -4657,6 +4668,7 @@ namespace XivMediaPlayer
                 PrintErrorChat("[Media Player] Failed to play media after multiple attempts.");
                 EnqueueFrameworkAction(() =>
                 {
+                    GiveUpOnRoomLoad();
                     _mediaManager?.StopStream();
                     ResetStreamValues();
                     SaveMediaStateForCurrentLocation(logSave: false);
@@ -5238,7 +5250,7 @@ namespace XivMediaPlayer
                                 // Refresh (0.74 - 0.78)
                                 else if (uv.X >= 0.74f && uv.X <= 0.78f)
                                 {
-                                    RequestRefreshCurrentMedia();
+                                    RefreshCurrentMedia();
                                 }
                                 // Lock (0.80 - 0.84)
                                 else if (uv.X >= 0.80f && uv.X <= 0.84f)
@@ -6598,6 +6610,7 @@ namespace XivMediaPlayer
         /// </summary>
         public void RefreshCurrentMedia()
         {
+            RetryRoomLoad();
             RequestRefreshCurrentMedia();
         }
 

@@ -22,6 +22,11 @@ namespace XivMediaPlayer
         private const long RoomSyncJumpThresholdMs = 1000;
         private static readonly TimeSpan RoomSyncTickInterval = TimeSpan.FromSeconds(2);
         private static readonly TimeSpan RoomSyncLoadTimeout = TimeSpan.FromSeconds(60);
+        /// <summary>Not resolving and no stream for this long: the link failed here.</summary>
+        private static readonly TimeSpan RoomSyncNoStreamTimeout = TimeSpan.FromSeconds(5);
+        /// <summary>How long a held video may take to stand at the room's position before we report it loaded.</summary>
+        private static readonly TimeSpan RoomSyncSettleTimeout = TimeSpan.FromSeconds(3);
+        private const long RoomSyncRewatchMs = 5000;
         private const float RoomSyncHeadIconHeight = 2.1f;
 
         private RoomSyncClient? _roomSync;
@@ -32,6 +37,10 @@ namespace XivMediaPlayer
         /// <summary>The load we are still loading locally (0 = none).</summary>
         private int _roomPendingLoadId;
         private DateTime _roomPendingLoadSince;
+        private DateTime? _roomNoStreamSince;
+        /// <summary>Loaded and held, but not yet reported: waiting for the seek to settle (0 = none).</summary>
+        private int _roomSettleLoadId;
+        private DateTime _roomSettleSince;
         /// <summary>The last load we reported as loaded/failed.</summary>
         private int _roomReportedLoadId;
         /// <summary>Paused until the room's start time (state.AtServerMs).</summary>
@@ -142,6 +151,7 @@ namespace XivMediaPlayer
             try
             {
                 UpdateRoomPendingLoad();
+                UpdateRoomSettle();
                 UpdateRoomScheduledStart();
                 UpdateRoomHostTick();
             }
@@ -171,6 +181,7 @@ namespace XivMediaPlayer
             _roomMembers = new List<RoomSyncMember>();
             _roomMembersLoadId = 0;
             _roomPendingLoadId = 0;
+            _roomSettleLoadId = 0;
             _roomReportedLoadId = 0;
             _roomStartPending = false;
             _roomPausedByRoom = false;
@@ -336,6 +347,7 @@ namespace XivMediaPlayer
             if (state.Phase == "idle" || string.IsNullOrEmpty(state.Url))
             {
                 _roomPendingLoadId = 0;
+                _roomSettleLoadId = 0;
                 _roomStartPending = false;
                 return;
             }
@@ -345,11 +357,18 @@ namespace XivMediaPlayer
 
             if (_mediaManager != null && _mediaManager.IsFFmpegPlaying)
             {
+                if (IsRoomLink(state, _lastStreamURL))
+                {
+                    // Emulation: the running FFmpeg stream is the room's video. It cannot be held or moved.
+                    _roomPendingLoadId = 0;
+                    if (state.Phase == "waiting" && _roomReportedLoadId != state.LoadId) ReportRoomLoaded(state.LoadId);
+                    return;
+                }
                 ReportRoomCannotLoad(state, "a local FFmpeg stream is playing"); // never interrupt it
                 return;
             }
             var activeStream = _mediaManager?.ActiveStream;
-            bool localIsPlaying = activeStream?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
+            bool localIsPlaying = activeStream?.PlaybackState == NAudio.Wave.PlaybackState.Playing || _isResolvingMedia;
             if (IsLocalPlaybackSyncProtected() && localIsPlaying && !IsLocalStreamFor(state))
             {
                 _pluginLog.Information("[RoomSync] Ignoring room media because local playback is sync-protected (room share failed).");
@@ -357,37 +376,43 @@ namespace XivMediaPlayer
                 return;
             }
 
+            if (_roomPendingLoadId == state.LoadId) return; // no reload: it finishes in UpdateRoomPendingLoad
+
+            if (_roomSkipLoadId == state.LoadId && _roomSkipReason == RoomSkipReason.Ended
+                && ExpectedRoomPosition(state) < _roomSkipEndedAtMs - RoomSyncRewatchMs)
+            {
+                _roomSkipLoadId = 0; // the host went back: watch it again
+            }
+
             if (!IsLocalStreamFor(state))
             {
-                if (_isResolvingMedia && string.Equals(CleanUrl(_lastStreamURL ?? string.Empty), CleanUrl(state.Url), StringComparison.Ordinal))
+                if (_isResolvingMedia && IsRoomLink(state, _resolvingMediaUrl))
                 {
                     // Already loading this link (e.g. the host who pasted it).
                     BeginRoomPendingLoad(state.LoadId);
                     return;
                 }
+                if (_roomSkipLoadId == state.LoadId) return; // it failed, ended or was replaced here
                 if (!HasActiveWorldScreens())
                 {
                     StopMediaIfNoPlayableTarget();
                     ReportRoomCannotLoad(state, "no TV here");
                     return;
                 }
+                if (_playerObject == null) return; // not set up yet: a later state loads it
 
                 _pluginLog.Information($"[RoomSync] Loading room media {state.Url} (phase {state.Phase}).");
                 _mediaQueue.Clear();
                 foreach (var url in ParsePlaylist(state.PlaylistJson)) _mediaQueue.Enqueue(url);
 
                 BeginRoomPendingLoad(state.LoadId);
-                if (_playerObject != null)
-                {
-                    long start = state.Phase == "playing" ? ExpectedRoomPosition(state) : state.PositionMs;
-                    PlayRouted(state.Url, CurrentAudioSource, (int)Math.Min(int.MaxValue, Math.Max(0, start)), isAutoSync: true);
-                }
+                long start = ExpectedRoomPosition(state);
+                PlayRouted(state.Url, CurrentAudioSource, (int)Math.Min(int.MaxValue, Math.Max(0, start)), isAutoSync: true);
                 return;
             }
 
             // The room's media is already loaded locally.
-            if (_roomPendingLoadId == state.LoadId) return; // finishes in UpdateRoomPendingLoad
-            if (state.Phase == "waiting" && _roomReportedLoadId != state.LoadId)
+            if (state.Phase == "waiting" && _roomReportedLoadId != state.LoadId && _roomSettleLoadId != state.LoadId)
             {
                 BeginRoomPendingLoad(state.LoadId);
                 return;
@@ -429,6 +454,42 @@ namespace XivMediaPlayer
             if (_roomPendingLoadId == loadId) return;
             _roomPendingLoadId = loadId;
             _roomPendingLoadSince = DateTime.UtcNow;
+            _roomNoStreamSince = null;
+            _roomSettleLoadId = 0;
+        }
+
+        private void ReportRoomLoaded(int loadId)
+        {
+            _roomSettleLoadId = 0;
+            _roomReportedLoadId = loadId;
+            _roomSync?.Send(new { type = "loaded", loadId });
+            _pluginLog.Information($"[RoomSync] Loaded room media (load {loadId}).");
+        }
+
+        /// <summary>Playback of the room's link failed here: the room must not wait, and we don't load it again.</summary>
+        private void GiveUpOnRoomLoad()
+        {
+            var state = _roomState;
+            if (_roomSync == null || state == null || state.Phase == "idle" || !IsRoomLink(state, _lastStreamURL)) return;
+            FailRoomLoad(state.LoadId, "playback failed");
+        }
+
+        private void FailRoomLoad(int loadId, string reason)
+        {
+            _roomPendingLoadId = 0;
+            _roomSettleLoadId = 0;
+            _roomReportedLoadId = loadId;
+            SkipRoomLoad(loadId, RoomSkipReason.Failed);
+            _roomSync?.Send(new { type = "loadFailed", loadId });
+            _pluginLog.Warning($"[RoomSync] Could not load room media (load {loadId}): {reason}.");
+        }
+
+        /// <summary>The Refresh button also tries a link that failed or ended here once more.</summary>
+        private void RetryRoomLoad()
+        {
+            if (_roomSkipLoadId == 0 || _roomSkipReason == RoomSkipReason.Replaced) return;
+            _roomSkipLoadId = 0;
+            RequestRoomSyncState();
         }
 
         private void SaveRoomStateLocally(RoomSyncMessage state)
@@ -467,12 +528,31 @@ namespace XivMediaPlayer
             if (state.Phase != "playing" || _roomSync == null) return state.PositionMs;
             long elapsed = Math.Max(0, _roomSync.SharedNowMs - state.AtServerMs);
             long expected = state.PositionMs + elapsed;
-            if (state.DurationMs.HasValue && state.DurationMs.Value > 0 && expected >= state.DurationMs.Value)
+            // A link shared at paste time has no duration on the server: use ours, if our video is that link.
+            double? duration = state.DurationMs ?? (IsRoomLink(state, _lastStreamURL) ? _currentMediaDurationMs : null);
+            if (duration.HasValue && duration.Value > 0 && expected >= duration.Value)
             {
                 // Let VLC reach the end by itself instead of seeking past it.
-                expected = Math.Max(0, (long)state.DurationMs.Value - 500);
+                expected = Math.Max(0, (long)duration.Value - 500);
             }
             return expected;
+        }
+
+        /// <summary>Where a freshly loaded video should start: where the room is, if the room has this link.</summary>
+        private int LoadStartTimeMs(string url, int startTimeMs, bool isAutoSync, DateTime resolutionStartTime)
+        {
+            var state = _roomState;
+            bool hasRoom = _roomSync != null && state != null && state.Phase != "idle";
+            if (hasRoom && _roomOwnLoad == null && IsRoomLink(state!, url))
+            {
+                return (int)Math.Clamp(ExpectedRoomPosition(state!), 0, int.MaxValue);
+            }
+            // Without a room, an automatic load starts late by the time it took to resolve.
+            if (isAutoSync && !hasRoom)
+            {
+                return startTimeMs + (int)(DateTime.UtcNow - resolutionStartTime).TotalMilliseconds;
+            }
+            return startTimeMs;
         }
 
         private bool CanTimecodeSync()
@@ -500,7 +580,8 @@ namespace XivMediaPlayer
             RefreshRoomHold();
         }
 
-        private void ApplyRoomPlaying(RoomSyncMessage state)
+        /// <param name="justLoaded">Our video just finished loading: align it, also when we are the host.</param>
+        private void ApplyRoomPlaying(RoomSyncMessage state, bool justLoaded = false)
         {
             var activeStream = _mediaManager?.ActiveStream;
             if (activeStream == null || _roomSync == null) return;
@@ -526,7 +607,7 @@ namespace XivMediaPlayer
                 _roomPausedByRoom = false;
             }
 
-            if (IsRoomHost) return; // the host is the reference
+            if (IsRoomHost && !justLoaded) return; // the host is the reference
 
             if (_roomOwnSeekMs != null)
             {
@@ -545,12 +626,11 @@ namespace XivMediaPlayer
 
         // ---------- per frame ----------
 
-        /// <summary>When our load of the room's link finishes: hold or start as the room says, and report it.</summary>
+/// <summary>When our load of the room's link finishes: hold or start as the room says, and report it.</summary>
         private void UpdateRoomPendingLoad()
         {
-            if (_roomPendingLoadId == 0) return;
+            if (_roomPendingLoadId == 0 || _roomOwnLoad != null) return;
             var state = _roomState;
-            if (_roomOwnLoad != null) return;
             if (_roomSync == null || state == null || state.LoadId != _roomPendingLoadId || state.Phase == "idle")
             {
                 _roomPendingLoadId = 0;
@@ -558,41 +638,92 @@ namespace XivMediaPlayer
             }
 
             int loadId = _roomPendingLoadId;
-            var activeStream = _mediaManager?.ActiveStream;
-            bool loaded = IsLocalStreamFor(state)
-                && !_isResolvingMedia
-                && activeStream != null
-                && activeStream.PlaybackState != NAudio.Wave.PlaybackState.Stopped
-                && (_playbackHasRenderedFrames || activeStream.Time > 0);
-
-            if (loaded)
+            if (IsRoomFFmpegStream(state))
             {
                 _roomPendingLoadId = 0;
-                _roomReportedLoadId = loadId;
-                if (state.Phase == "playing")
-                {
-                    _roomPausedByRoom = true; // allow ApplyRoomPlaying to start/align it
-                    ApplyRoomPlaying(state);
-                }
-                else
-                {
-                    HoldForRoom(state.PositionMs);
-                }
-                _roomSync.Send(new { type = "loaded", loadId });
-                _pluginLog.Information($"[RoomSync] Loaded room media (load {loadId}).");
+                ReportRoomLoaded(loadId);
                 return;
             }
 
-            if (DateTime.UtcNow - _roomPendingLoadSince > RoomSyncLoadTimeout)
+            var activeStream = _mediaManager?.ActiveStream;
+            if (!_isResolvingMedia && IsLocalStreamFor(state) && HasLoaded(activeStream!))
             {
                 _roomPendingLoadId = 0;
-                _roomReportedLoadId = loadId;
-                _roomSync.Send(new { type = "loadFailed", loadId });
-                _pluginLog.Warning($"[RoomSync] Could not load room media within {RoomSyncLoadTimeout.TotalSeconds:0} s (load {loadId}).");
+                if (state.Phase == "playing")
+                {
+                    _roomPausedByRoom = true; // allow ApplyRoomPlaying to start it
+                    ApplyRoomPlaying(state, justLoaded: true);
+                    ReportRoomLoaded(loadId);
+                    return;
+                }
+                HoldForRoom(state.PositionMs);
+                if (activeStream!.CanPause)
+                {
+                    _roomSettleLoadId = loadId;
+                    _roomSettleSince = DateTime.UtcNow;
+                }
+                else
+                {
+                    ReportRoomLoaded(loadId);
+                }
+                return;
+            }
+
+            bool noStream = !_isResolvingMedia
+                && (!IsLocalStreamFor(state) || activeStream!.VlcState == LibVLCSharp.Shared.VLCState.Error);
+            if (noStream) _roomNoStreamSince ??= DateTime.UtcNow;
+            else _roomNoStreamSince = null;
+
+            if (_roomNoStreamSince is { } since && DateTime.UtcNow - since > RoomSyncNoStreamTimeout)
+            {
+                FailRoomLoad(loadId, "no video to play");
+            }
+            else if (DateTime.UtcNow - _roomPendingLoadSince > RoomSyncLoadTimeout)
+            {
+                FailRoomLoad(loadId, $"not loaded within {RoomSyncLoadTimeout.TotalSeconds:0} s");
             }
         }
 
-        private void UpdateRoomScheduledStart()
+        private bool IsRoomFFmpegStream(RoomSyncMessage state)
+        {
+            return _mediaManager?.IsFFmpegPlaying == true && IsRoomLink(state, _lastStreamURL);
+        }
+
+        /// <summary>A picture or a running clock, and no seek of VLC's own still to come.</summary>
+        private bool HasLoaded(MediaPlayerCore.MediaObject stream)
+        {
+            var vlcState = stream.VlcState;
+            if (vlcState != LibVLCSharp.Shared.VLCState.Playing && vlcState != LibVLCSharp.Shared.VLCState.Paused) return false;
+            // VLC seeks to the start position 2 s after it starts; a hold before that would be undone.
+            if (stream.IsPendingResumeSeek || stream.IsStartSeekPending) return false;
+            if (stream.Time > 0) return true;
+            lock (_mediaManager!.FrameLock)
+            {
+                return _mediaManager.LastFrameWidth > 0 && _mediaManager.LastFrame is { Length: > 0 };
+            }
+        }
+
+        /// <summary>Report "loaded" once the held video stands at the room's position.</summary>
+        private void UpdateRoomSettle()
+        {
+            if (_roomSettleLoadId == 0) return;
+            var state = _roomState;
+            if (_roomSync == null || state == null || state.LoadId != _roomSettleLoadId || state.Phase == "idle" || _roomOwnLoad != null)
+            {
+                _roomSettleLoadId = 0;
+                return;
+            }
+
+            var activeStream = _mediaManager?.ActiveStream;
+            bool standing = activeStream != null && activeStream.VlcState == LibVLCSharp.Shared.VLCState.Paused
+                && (!CanTimecodeSync() || Math.Abs(activeStream.Time - state.PositionMs) <= RoomSyncJumpThresholdMs);
+            if (state.Phase == "playing" || standing || DateTime.UtcNow - _roomSettleSince > RoomSyncSettleTimeout)
+            {
+                ReportRoomLoaded(_roomSettleLoadId);
+            }
+        }
+
+                private void UpdateRoomScheduledStart()
         {
             var state = _roomState;
             if (!_roomStartPending || _roomSync == null || state == null || _roomOwnLoad != null) return;
@@ -653,6 +784,7 @@ namespace XivMediaPlayer
             _isLocalDj = true;
             _currentMediaOwnerId = _config.OwnerId;
             _roomPendingLoadId = 0;
+            _roomSettleLoadId = 0;
             _roomStartPending = false;
             _roomPausedByRoom = false;
             _roomOwnSeekMs = null;
@@ -696,6 +828,7 @@ namespace XivMediaPlayer
         {
             _roomOwnLoad = null;
             _roomPendingLoadId = 0;
+            _roomSettleLoadId = 0;
             _roomStartPending = false;
             var state = _roomState;
             if (_roomSync == null || state == null || state.Phase == "idle") return;
@@ -718,6 +851,7 @@ namespace XivMediaPlayer
             var own = _roomOwnLoad;
             _roomOwnLoad = null;
             _roomPendingLoadId = 0;
+            _roomSettleLoadId = 0;
             _roomStartPending = false;
             var state = _roomState;
             if (own?.SentAt != null || (state != null && state.Phase != "idle"))

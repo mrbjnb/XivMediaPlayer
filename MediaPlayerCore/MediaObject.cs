@@ -130,6 +130,10 @@ namespace MediaPlayerCore {
 
     public bool IsPendingResumeSeek => _pendingResumeSeekMs > 0;
 
+    private volatile bool _startSeekPending;
+    /// <summary>The seek to the start position, done 2 s after playback begins, is still to come.</summary>
+    public bool IsStartSeekPending => _startSeekPending;
+
     public MediaObject(MediaManager parent, IMediaGameObject playerObject, IMediaGameObject camera,
       SoundType soundType, string soundPath, string libVLCPath, bool spatialAllowed, bool audioOnly = false) {
       _playerObject = playerObject;
@@ -706,6 +710,7 @@ namespace MediaPlayerCore {
               Volume = volume;
               
               long exactSeekMs = _isLiveStream ? 0 : startTimeMs;
+              _startSeekPending = exactSeekMs > 0;
               if (!_isLiveStream) {
                 _vlcPlayer.Playing += (s, e) => {
                     if (exactSeekMs > 0) {
@@ -717,6 +722,7 @@ namespace MediaPlayerCore {
                                   _bufferedWaveProvider?.ClearBuffer();
                               }
                           exactSeekMs = 0;
+                          _startSeekPending = false;
                       });
                     }
                 };
@@ -840,6 +846,7 @@ namespace MediaPlayerCore {
             }
 
             long exactSeekMs = _isLiveStream ? 0 : startTimeMs;
+            _startSeekPending = exactSeekMs > 0;
             EventHandler<EventArgs> playingHandler = null;
             if (!_isLiveStream) {
               playingHandler = (s, e) => {
@@ -851,6 +858,7 @@ namespace MediaPlayerCore {
                                 _bufferedWaveProvider?.ClearBuffer();
                             }
                           exactSeekMs = 0;
+                          _startSeekPending = false;
                       });
                   }
                   if (_vlcPlayer != null) {
