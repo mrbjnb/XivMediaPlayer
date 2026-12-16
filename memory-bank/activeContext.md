@@ -1,13 +1,13 @@
 # Active Context
 
 ## For the human
-- Working on: 0.1.8.5 (TASK003). Five commits are written locally; nothing compiled or pushed.
+- Working on: 0.1.8.5 (TASK003). Six commits are written locally; nothing compiled or pushed.
 - Works now: testing release 0.1.8.4 (links load, pausing and the loading icon work).
-- Blocked / waiting on: your OK to push `test/room-sync` (a push starts the dev build on GitHub).
-- Next decision you need to make: push, then after the build and a code review, the tag `testing_0.1.8.5`.
+- Blocked / waiting on: the push of `test/room-sync` (it starts the dev build on GitHub).
+- Next decision you need to make: push, then after the build and a review of the review fix, the tag `testing_0.1.8.5`.
 
 ## Current focus
-0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name. `CHANGELOG.md` has the `0.1.8.5` section.
+0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name, and after the code review a friend follows a host skip near the end. `CHANGELOG.md` has the `0.1.8.5` section.
 
 ## Open tasks
 - TASK003 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK003-version-0.1.8.5.md)
@@ -19,7 +19,7 @@
 
 ## Next steps
 1. Ask before the push; the GitHub build must show 0 errors and at most 413 warnings.
-2. Code review, then ask before the tag `testing_0.1.8.5`.
+2. Review of the review fix, then ask before the tag `testing_0.1.8.5`.
 3. In-game test (table in the TASK003 record; everyone ticks "Sync debug log" and exports it after).
 4. Tick finished items in `Note.txt` (main folder) only after the in-game test.
 

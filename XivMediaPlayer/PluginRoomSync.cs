@@ -110,6 +110,8 @@ namespace XivMediaPlayer
         private DateTime _roomLastJumpAt;
         /// <summary>The host's timeline at the last check (null = none yet): a change of it is a skip.</summary>
         private long? _roomLastTimelineMs;
+        /// <summary>The host's position at the last check (null = none yet): tells a skip from a video that stands still.</summary>
+        private long? _roomLastPositionMs;
         /// <summary>The load the jump counting belongs to.</summary>
         private int _roomJumpCountLoadId;
         private int _roomJumpMisses;
@@ -906,7 +908,10 @@ namespace XivMediaPlayer
             ResetRoomJumpCountForNewLoad(state.LoadId);
             long timeline = state.PositionMs - state.AtServerMs;
             bool hostSkipped = _roomLastTimelineMs is { } last && Math.Abs(timeline - last) > RoomSyncSeekDetectMs;
+            // A host video that stands still also looks like a skip: the timeline only falls, the position does not go back.
+            bool followSkip = hostSkipped && (timeline > _roomLastTimelineMs || state.PositionMs < _roomLastPositionMs);
             _roomLastTimelineMs = timeline;
+            _roomLastPositionMs = state.PositionMs;
             bool atOnce = justLoaded || hostSkipped;
             if (atOnce)
             {
@@ -938,7 +943,7 @@ namespace XivMediaPlayer
                 JumpDirectly(activeStream, local, expected);
                 return;
             }
-            StartRoomJump(state, activeStream, local, expected);
+            StartRoomJump(state, activeStream, local, expected, followSkip);
         }
 
         // ---------- one jump: ahead of the room, buffer paused, start when the room gets there ----------
@@ -952,7 +957,8 @@ namespace XivMediaPlayer
         }
 
         /// <summary>Starts the wait (_roomJumpTargetMs set), jumps directly, or does nothing (near the end, VLC busy).</summary>
-        private void StartRoomJump(RoomSyncMessage state, MediaPlayerCore.MediaObject stream, long local, long expected)
+        /// <param name="followSkip">The host skipped: follow it also into the last seconds.</param>
+        private void StartRoomJump(RoomSyncMessage state, MediaPlayerCore.MediaObject stream, long local, long expected, bool followSkip)
         {
             // VLC 3.0 stops a source that cannot pause.
             if (!stream.CanPause)
@@ -967,7 +973,15 @@ namespace XivMediaPlayer
             long target = waitOnly ? local : ClampSeekTimeMs(expected + lead);
 
             double duration = state.DurationMs ?? _currentMediaDurationMs ?? stream.Length;
-            if (duration > 0 && target > duration - RoomSyncNoJumpBeforeEndMs) return; // play to the end
+            if (duration > 0 && target > duration - RoomSyncNoJumpBeforeEndMs)
+            {
+                if (!followSkip) return; // play to the end
+                if (!waitOnly)
+                {
+                    JumpDirectly(stream, local, expected); // no time left to buffer ahead
+                    return;
+                }
+            }
             if (stream.IsVlcBusy) return; // the pause would be lost: at the next check
 
             _roomJumpTargetMs = target;
@@ -1024,7 +1038,9 @@ namespace XivMediaPlayer
                 _roomJumpMisses = 0;
                 _roomJumpUnjudged = false;
                 _roomLastTimelineMs = timeline;
-                if (Math.Abs(target - expected) > RoomSyncJumpThresholdMs) StartRoomJump(state, stream, target, expected);
+                _roomLastPositionMs = state.PositionMs;
+                // true also when the host's video only buffers after its skip: ending the wait would play on ahead.
+                if (Math.Abs(target - expected) > RoomSyncJumpThresholdMs) StartRoomJump(state, stream, target, expected, followSkip: true);
                 if (_roomJumpTargetMs == null) PlayAfterRoomJump(stream, "no new jump needed or possible");
                 return;
             }
@@ -1066,6 +1082,7 @@ namespace XivMediaPlayer
             _roomJumpMisses = 0;
             _roomJumpUnjudged = false;
             _roomLastTimelineMs = null;
+            _roomLastPositionMs = null;
             _roomLastJumpAt = DateTime.MinValue;
         }
 
