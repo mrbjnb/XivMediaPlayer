@@ -6660,6 +6660,15 @@ namespace XivMediaPlayer
                 return;
             }
 
+            // Standing still for a jump looks paused; a press now is the user's own pause.
+            if (_roomJumpTargetMs != null)
+            {
+                CancelRoomJumpWait();
+                _isIntentionallyPaused = true;
+                _roomPausedByRoom = false;
+                return;
+            }
+
             bool stopped = activeStream != null
                 && activeStream.PlaybackState == NAudio.Wave.PlaybackState.Stopped
                 && !string.IsNullOrEmpty(_lastStreamURL);

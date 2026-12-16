@@ -120,7 +120,26 @@ namespace MediaPlayerCore {
     private long _prevTimeEventMs = -1;
     public long PlayedMs => Interlocked.Read(ref _playedMs);
 
+    // The running buffering (TickCount64 at its start, 0 = none) and how long the last one took. A room jump
+    // waits for the first and uses the second to know how far ahead to jump.
+    private long _bufferingSince;
+    private long _lastBufferingMs;
+    public bool IsBuffering => Interlocked.Read(ref _bufferingSince) != 0;
+    /// <summary>0 = nothing measured yet.</summary>
+    public long LastBufferingMs => Interlocked.Read(ref _lastBufferingMs);
+
+    private void OnBufferingEvent(float cache) {
+      if (cache < 100f) {
+        Interlocked.CompareExchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64), 0);
+        return;
+      }
+      long since = Interlocked.Exchange(ref _bufferingSince, 0);
+      if (since != 0) Interlocked.Exchange(ref _lastBufferingMs, Environment.TickCount64 - since);
+    }
+
     private void ResetTimeTracking(long startTimeMs) {
+      Interlocked.Exchange(ref _bufferingSince, 0);
+      Interlocked.Exchange(ref _lastBufferingMs, 0);
       Interlocked.Exchange(ref _lastKnownTimeMs, Math.Max(0, startTimeMs));
       Interlocked.Exchange(ref _seekTick, 0);
       Interlocked.Exchange(ref _seekTargetMs, 0);
@@ -415,6 +434,8 @@ namespace MediaPlayerCore {
             Interlocked.Exchange(ref _seekTick, Math.Max(1, Environment.TickCount64));
             // Keep the last known time in step with the seek, so it is not the old position right after a skip.
             Interlocked.Exchange(ref _lastKnownTimeMs, value);
+            // A seek always buffers again: count it from here, before VLC's first event arrives.
+            Interlocked.Exchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64));
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
           }
@@ -705,7 +726,7 @@ namespace MediaPlayerCore {
                 _vlcPlayer.Stopped += (s, e) => { _diagVlc = "Stopped"; MediaDiagnostics.Event($"#{_diagId} VLC Stopped"); };
                 _vlcPlayer.EndReached += (s, e) => { _diagVlc = "Ended"; MediaDiagnostics.Event($"#{_diagId} VLC EndReached"); };
                 _vlcPlayer.EncounteredError += (s, e) => { _diagVlc = "Error"; MediaDiagnostics.Event($"#{_diagId} VLC Error"); };
-                _vlcPlayer.Buffering += (s, e) => { _diagVlc = e.Cache < 100f ? "Buffering" : (_diagVlc == "Buffering" ? "Playing" : _diagVlc); };
+                _vlcPlayer.Buffering += (s, e) => { OnBufferingEvent(e.Cache); _diagVlc = e.Cache < 100f ? "Buffering" : (_diagVlc == "Buffering" ? "Playing" : _diagVlc); };
                 
                 if (_spatialAllowed) {
                     _vlcPlayer.SetAudioFormat("s16l", 48000, 1);

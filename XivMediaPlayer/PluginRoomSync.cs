@@ -15,7 +15,8 @@ namespace XivMediaPlayer
     /// - A pasted link: everyone loads it paused; it starts by itself for everyone once all have loaded,
     ///   or when the host presses Play. Friends see "Waiting for everyone to load" on the TV;
     ///   only the host sees a status icon above each friend's head.
-    /// - While playing: the host sends its position every 2 s; friends jump when more than 1 s off.
+    /// - While playing: the host sends its position every 2 s. A friend more than 1 s off jumps a little ahead,
+    ///   buffers paused and starts when the room gets there.
     /// Protocol: PROTOCOL.md in github.com/mrbjnb/XivMediaPlayer-Server.
     /// </summary>
     public sealed partial class Plugin
@@ -32,6 +33,14 @@ namespace XivMediaPlayer
         private static readonly TimeSpan RoomSyncJumpPause = TimeSpan.FromSeconds(5);
         /// <summary>…unless the host's timeline itself moved by more than this (a real seek).</summary>
         private const long RoomSyncSeekDetectMs = 1500;
+        /// <summary>After this many jumps in a row that did not land, play on and try only every so often.</summary>
+        private const int RoomSyncJumpMaxMisses = 3;
+        private static readonly TimeSpan RoomSyncJumpBackOff = TimeSpan.FromSeconds(30);
+        /// <summary>Ahead by no more than this: only pause until the room gets there.</summary>
+        private const long RoomSyncWaitOnlyMs = 10000;
+        /// <summary>No jump to a place this close to the end.</summary>
+        private const long RoomSyncNoJumpBeforeEndMs = 15000;
+        private static readonly TimeSpan RoomSyncJumpWaitLimit = TimeSpan.FromSeconds(15);
         /// <summary>When the room stops, a video with this little left is allowed to finish.</summary>
         private const long RoomSyncFinishMs = 3000;
         private const float RoomSyncHeadIconHeight = 2.1f;
@@ -92,8 +101,25 @@ namespace XivMediaPlayer
         private long? _roomOwnSeekMs;
         private DateTime _roomOwnSeekAt;
 
+        /// <summary>When the last jump was made, and after its wait, when playback started again.</summary>
         private DateTime _roomLastJumpAt;
-        private long _roomLastJumpTimelineMs;
+        /// <summary>The host's timeline at the last check (null = none yet): a change of it is a skip.</summary>
+        private long? _roomLastTimelineMs;
+        /// <summary>The load the jump counting belongs to.</summary>
+        private int _roomJumpCountLoadId;
+        private int _roomJumpMisses;
+        /// <summary>A jump whose result the next check has not looked at yet.</summary>
+        private bool _roomJumpUnjudged;
+        /// <summary>Waiting paused for the room to reach this place (null = not waiting).</summary>
+        private long? _roomJumpTargetMs;
+        private MediaPlayerCore.MediaObject? _roomJumpStream;
+        private int _roomJumpLoadId;
+        private string _roomJumpHostId = string.Empty;
+        private long _roomJumpTimelineMs;
+        private DateTime _roomJumpSince;
+        /// <summary>Next line in the sync log with a friend's difference to the room.</summary>
+        private DateTime? _roomDiffLogAt;
+        private int _roomDiffLogLoadId;
         /// <summary>The load we asked the state for again after the TVs arrived (once per load).</summary>
         private int _roomTvRequestLoadId;
         /// <summary>We sent Stop and the room is not idle yet for us.</summary>
@@ -222,6 +248,8 @@ namespace XivMediaPlayer
                 UpdateRoomPendingLoad();
                 UpdateRoomSettle();
                 UpdateRoomScheduledStart();
+                UpdateRoomJumpWait();
+                UpdateRoomDiffLog();
                 UpdateRoomRepeatedHold();
                 UpdateRoomHostTick();
             }
@@ -240,11 +268,19 @@ namespace XivMediaPlayer
                 && _roomPendingLoadId != state.LoadId
                 && IsLocalStreamFor(state)
                 && (state.Phase == "waiting" || state.Phase == "paused"
-                    || (state.Phase == "playing" && _roomSync.SharedNowMs < state.AtServerMs));
+                    || (state.Phase == "playing" && (_roomSync.SharedNowMs < state.AtServerMs || _roomJumpTargetMs != null)));
         }
 
         private void DisconnectRoomSync()
         {
+            // Waiting for a jump: nothing will end it any more, so just play.
+            if (_roomJumpTargetMs != null && _roomJumpStream == _mediaManager?.ActiveStream && !_isIntentionallyPaused)
+            {
+                _roomJumpStream?.Resume();
+            }
+            _roomJumpTargetMs = null;
+            _roomJumpStream = null;
+            _roomJumpCountLoadId = 0;
             _roomSync?.Dispose();
             _roomSync = null;
             _roomState = null;
@@ -829,6 +865,7 @@ namespace XivMediaPlayer
             // Start in the future: wait paused at positionMs, then everyone starts together.
             if (_roomSync.SharedNowMs < state.AtServerMs)
             {
+                CancelRoomJumpWait();
                 if (activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing || _roomPausedByRoom)
                 {
                     HoldForRoom(state.PositionMs);
@@ -838,6 +875,8 @@ namespace XivMediaPlayer
                 return;
             }
             _roomStartPending = false;
+            // Before the resume: a newer host update must not end a jump's wait early (UpdateRoomJumpWait does).
+            if (_roomJumpTargetMs != null) return;
 
             if (activeStream.PlaybackState != NAudio.Wave.PlaybackState.Playing)
             {
@@ -858,16 +897,197 @@ namespace XivMediaPlayer
             if (!CanTimecodeSync()) return;
             long expected = ExpectedRoomPosition(state);
             long local = activeStream.Time;
-            if (Math.Abs(local - expected) > RoomSyncJumpThresholdMs)
+
+            ResetRoomJumpCountForNewLoad(state.LoadId);
+            long timeline = state.PositionMs - state.AtServerMs;
+            bool hostSkipped = _roomLastTimelineMs is { } last && Math.Abs(timeline - last) > RoomSyncSeekDetectMs;
+            _roomLastTimelineMs = timeline;
+            bool atOnce = justLoaded || hostSkipped;
+            if (atOnce)
             {
-                long timeline = state.PositionMs - state.AtServerMs;
-                if (!justLoaded && DateTime.UtcNow - _roomLastJumpAt < RoomSyncJumpPause
-                    && Math.Abs(timeline - _roomLastJumpTimelineMs) <= RoomSyncSeekDetectMs) return;
-                _roomLastJumpAt = DateTime.UtcNow;
-                _roomLastJumpTimelineMs = timeline;
-                Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, clock rtt {_roomSync.LastRoundTripMs} ms).");
-                SeekToMs(expected, syncToServer: false, userInitiated: false);
+                _roomJumpMisses = 0;
+                _roomJumpUnjudged = false;
             }
+
+            // Right after a jump VLC's clock is not to be trusted: neither judge it nor jump again.
+            if (!atOnce && DateTime.UtcNow - _roomLastJumpAt < RoomSyncJumpPause) return;
+            if (Math.Abs(local - expected) <= RoomSyncJumpThresholdMs)
+            {
+                _roomJumpMisses = 0;
+                _roomJumpUnjudged = false;
+                return;
+            }
+            if (_roomJumpUnjudged)
+            {
+                _roomJumpUnjudged = false;
+                _roomJumpMisses++;
+                if (_roomJumpMisses == RoomSyncJumpMaxMisses)
+                {
+                    Diagnostics.SyncDebug.Log($"[RoomSync] {_roomJumpMisses} jumps in a row did not land: playing on, one try every {RoomSyncJumpBackOff.TotalSeconds:0} s.");
+                }
+            }
+            if (_roomJumpMisses >= RoomSyncJumpMaxMisses && DateTime.UtcNow - _roomLastJumpAt < RoomSyncJumpBackOff) return;
+
+            if (IsRoomHost) // our video just loaded: align it, no waiting
+            {
+                JumpDirectly(activeStream, local, expected);
+                return;
+            }
+            StartRoomJump(state, activeStream, local, expected);
+        }
+
+        // ---------- one jump: ahead of the room, buffer paused, start when the room gets there ----------
+
+        private void JumpDirectly(MediaPlayerCore.MediaObject stream, long local, long expected)
+        {
+            _roomLastJumpAt = DateTime.UtcNow;
+            _roomJumpUnjudged = true;
+            Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, direct, clock rtt {_roomSync?.LastRoundTripMs} ms).");
+            SeekToMs(expected, syncToServer: false, userInitiated: false);
+        }
+
+        /// <summary>Starts the wait (_roomJumpTargetMs set), jumps directly, or does nothing (near the end, VLC busy).</summary>
+        private void StartRoomJump(RoomSyncMessage state, MediaPlayerCore.MediaObject stream, long local, long expected)
+        {
+            // VLC 3.0 stops a source that cannot pause.
+            if (!stream.CanPause)
+            {
+                JumpDirectly(stream, local, expected);
+                return;
+            }
+
+            long buffering = stream.LastBufferingMs;
+            long lead = buffering > 0 ? Math.Clamp(buffering + 500, 2000, 8000) : 3000;
+            bool waitOnly = local > expected && local - expected <= RoomSyncWaitOnlyMs;
+            long target = waitOnly ? local : ClampSeekTimeMs(expected + lead);
+
+            double duration = state.DurationMs ?? _currentMediaDurationMs ?? stream.Length;
+            if (duration > 0 && target > duration - RoomSyncNoJumpBeforeEndMs) return; // play to the end
+            if (stream.IsVlcBusy) return; // the pause would be lost: at the next check
+
+            _roomJumpTargetMs = target;
+            _roomJumpStream = stream;
+            _roomJumpLoadId = state.LoadId;
+            _roomJumpHostId = state.HostOwnerId;
+            _roomJumpTimelineMs = state.PositionMs - state.AtServerMs;
+            _roomJumpSince = DateTime.UtcNow;
+            _roomPausedByRoom = true;
+            RefreshRoomHold(); // from here nothing else starts the video
+
+            Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms, host {expected} ms (off by {local - expected} ms), "
+                + (waitOnly ? "waiting for the room" : $"to {target} ms, lead {lead} ms")
+                + $", last buffering {buffering} ms, clock rtt {_roomSync?.LastRoundTripMs} ms.");
+            stream.Pause();
+            if (!waitOnly) SeekToMs(target, syncToServer: false, userInitiated: false);
+        }
+
+        private void UpdateRoomJumpWait()
+        {
+            if (_roomJumpTargetMs is not { } target) return;
+            var state = _roomState;
+            var stream = _mediaManager?.ActiveStream;
+            if (_roomSync == null || state == null || stream == null || stream != _roomJumpStream || _isResolvingMedia
+                || state.LoadId != _roomJumpLoadId || stream.PlaybackState == NAudio.Wave.PlaybackState.Stopped)
+            {
+                CancelRoomJumpWait();
+                return;
+            }
+            if (!_roomSync.IsConnected)
+            {
+                PlayAfterRoomJump(stream, "connection lost");
+                _roomJumpUnjudged = false;
+                return;
+            }
+            if (state.Phase != "playing")
+            {
+                CancelRoomJumpWait(); // the room holds it now (HoldForRoom)
+                return;
+            }
+            if (state.HostOwnerId != _roomJumpHostId)
+            {
+                CancelRoomJumpWait();
+                ApplyRoomPlaying(state);
+                return;
+            }
+
+            long timeline = state.PositionMs - state.AtServerMs;
+            long expected = ExpectedRoomPosition(state);
+            if (Math.Abs(timeline - _roomJumpTimelineMs) > RoomSyncSeekDetectMs)
+            {
+                // The host skipped: start again with the new time. Our video stands at the old target.
+                _roomJumpTargetMs = null;
+                _roomJumpMisses = 0;
+                _roomJumpUnjudged = false;
+                _roomLastTimelineMs = timeline;
+                if (Math.Abs(target - expected) > RoomSyncJumpThresholdMs) StartRoomJump(state, stream, target, expected);
+                if (_roomJumpTargetMs == null) PlayAfterRoomJump(stream, "no new jump needed or possible");
+                return;
+            }
+
+            bool ready = !stream.IsBuffering && expected >= target;
+            if (!ready && DateTime.UtcNow - _roomJumpSince < RoomSyncJumpWaitLimit) return;
+            PlayAfterRoomJump(stream, ready ? "ready" : "waited long enough");
+        }
+
+        private void PlayAfterRoomJump(MediaPlayerCore.MediaObject stream, string reason)
+        {
+            Diagnostics.SyncDebug.Log($"[RoomSync] Jump wait ended ({reason}) after {(DateTime.UtcNow - _roomJumpSince).TotalMilliseconds:0} ms, "
+                + $"buffering took {stream.LastBufferingMs} ms{(stream.IsBuffering ? " and is still running" : "")}.");
+            _roomJumpTargetMs = null;
+            _roomJumpStream = null;
+            _roomLastJumpAt = DateTime.UtcNow; // the gap counts from here
+            _roomJumpUnjudged = true;
+            RefreshRoomHold();
+            if (_isIntentionallyPaused) return;
+            stream.Resume();
+            // VLC busy: the resume was skipped, ApplyRoomPlaying starts it at the next update.
+            if (!stream.IsVlcBusy) _roomPausedByRoom = false;
+        }
+
+        /// <summary>Forget the wait without starting the video: whoever ends it decides that.</summary>
+        private void CancelRoomJumpWait()
+        {
+            if (_roomJumpTargetMs == null) return;
+            _roomJumpTargetMs = null;
+            _roomJumpStream = null;
+            _roomJumpUnjudged = false;
+            RefreshRoomHold();
+        }
+
+        private void ResetRoomJumpCountForNewLoad(int loadId)
+        {
+            if (_roomJumpCountLoadId == loadId) return;
+            _roomJumpCountLoadId = loadId;
+            _roomJumpMisses = 0;
+            _roomJumpUnjudged = false;
+            _roomLastTimelineMs = null;
+            _roomLastJumpAt = DateTime.MinValue;
+        }
+
+        /// <summary>Sync log only: a friend's difference to the room 3 s after the start, then every 10 s.</summary>
+        private void UpdateRoomDiffLog()
+        {
+            var state = _roomState;
+            var stream = _mediaManager?.ActiveStream;
+            if (!Diagnostics.SyncDebug.Enabled || _roomSync == null || !_roomSync.IsConnected || state == null || IsRoomHost
+                || state.Phase != "playing" || _roomSync.SharedNowMs < state.AtServerMs || _roomJumpTargetMs != null
+                || stream == null || stream.PlaybackState != NAudio.Wave.PlaybackState.Playing || _lastStreamIsLive
+                || !IsLocalStreamFor(state))
+            {
+                _roomDiffLogAt = null;
+                return;
+            }
+            if (_roomDiffLogAt == null || _roomDiffLogLoadId != state.LoadId)
+            {
+                _roomDiffLogLoadId = state.LoadId;
+                _roomDiffLogAt = DateTime.UtcNow.AddSeconds(3);
+                return;
+            }
+            if (DateTime.UtcNow < _roomDiffLogAt) return;
+            _roomDiffLogAt = DateTime.UtcNow.AddSeconds(10);
+            long local = stream.Time;
+            long expected = ExpectedRoomPosition(state);
+            Diagnostics.SyncDebug.Log($"Difference to the room: {local - expected} ms (local {local} ms, room {expected} ms).");
         }
 
         // ---------- per frame ----------
@@ -1272,6 +1492,8 @@ namespace XivMediaPlayer
             if (_roomSync == null || state == null || IsRoomHost || state.Phase != "playing" || !IsLocalStreamFor(state)) return;
             _roomPausedByRoom = false;
             _roomLastJumpAt = DateTime.MinValue; // "jump once on resume" is not held back by an earlier jump
+            _roomJumpUnjudged = false;
+            _roomJumpMisses = 0;
             ApplyRoomPlaying(state);
         }
 
