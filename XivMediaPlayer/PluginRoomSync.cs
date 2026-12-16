@@ -494,7 +494,12 @@ namespace XivMediaPlayer
                 _roomSkipLoadId = 0; // the host went back: watch it again
             }
 
-            if (!IsLocalStreamFor(state))
+            // The host loaded the same link again (e.g. Loop): our old video may be ending just now, load it anew.
+            // A reconnect to the same load has the same load id and does not reload.
+            bool newLoadFromHost = previous != null && previous.LoadId != state.LoadId
+                && state.HostOwnerId != _config.OwnerId;
+
+            if (!IsLocalStreamFor(state) || newLoadFromHost)
             {
                 if (_isResolvingMedia && IsRoomLink(state, _resolvingMediaUrl))
                 {
@@ -1159,6 +1164,10 @@ namespace XivMediaPlayer
                 _config.Save();
             }
             bool queueEmpty = _mediaQueue.Count == 0 || source == "Emulation";
+            // In a running room (also while we are disconnected) only the host's room video moves it on:
+            // someone else's room, or a private video, goes on without sharing.
+            bool share = state == null || state.Phase == "idle"
+                || (IsRoomHost && IsRoomLink(state, _lastStreamURL));
 
             if (roomVideo)
             {
@@ -1170,12 +1179,18 @@ namespace XivMediaPlayer
                 }
             }
 
+            // Loop: the same link again from 0:00. Not after a video that kept ending early: a broken
+            // connection would restart the room again and again.
+            if (_config.LoopEnabled && !_lastStreamIsLive && source != "Emulation" && !_earlyEndGaveUp
+                && !string.IsNullOrEmpty(_lastStreamURL))
+            {
+                if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
+                PlayRouted(_lastStreamURL, CurrentAudioSource, shareToRoom: share, fromStart: true);
+                return;
+            }
+
             if (!queueEmpty)
             {
-                // In a running room (also while we are disconnected) only the host's room video moves it on:
-                // someone else's room, or a private video, goes on without sharing.
-                bool share = state == null || state.Phase == "idle"
-                    || (IsRoomHost && IsRoomLink(state, _lastStreamURL));
                 // Connected, the next one is our own video and the room must not load over it.
                 if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
                 PlayNext(share);
@@ -1188,11 +1203,14 @@ namespace XivMediaPlayer
             SaveMediaStateForCurrentLocation(logSave: false);
         }
 
-        private const long EarlyEndToleranceMs = 5000;
+        /// <summary>VLC's last time is often 5-9 s short of the real end, although the video played to the end.</summary>
+        private const long EarlyEndToleranceMs = 15000;
         private const long EarlyEndProgressMs = 30000;
         private const int EarlyEndMaxReloads = 2;
         private string _earlyEndUrl = "";
         private int _earlyEndReloads;
+        /// <summary>The last end was early again after all reloads.</summary>
+        private bool _earlyEndGaveUp;
 
         /// <summary>
         /// Logs where a video ended. When it stopped well before its length (a lost connection that VLC reports as a
@@ -1201,6 +1219,7 @@ namespace XivMediaPlayer
         /// </summary>
         private bool TryContinueAfterEarlyEnd(string source)
         {
+            _earlyEndGaveUp = false;
             var stream = _mediaManager?.ActiveStream;
             if (stream == null) return false;
 
@@ -1231,6 +1250,7 @@ namespace XivMediaPlayer
             if (_earlyEndReloads >= EarlyEndMaxReloads)
             {
                 _pluginLog.Warning("[Media Player] Video keeps ending early; treating it as finished.");
+                _earlyEndGaveUp = true;
                 return false;
             }
 

@@ -2193,9 +2193,10 @@ namespace XivMediaPlayer
             _ = session.StartAsync(pageUrl, channelLoginHint);
         }
 
-        private void PlayRouted(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true)
+        /// <param name="fromStart">Loop: really start at 0:00, also for a link that carries a start time.</param>
+        private void PlayRouted(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true, bool fromStart = false)
         {
-            if (startTimeMs == 0 && (url.Contains("youtube.com") || url.Contains("youtu.be")))
+            if (!fromStart && startTimeMs == 0 && (url.Contains("youtube.com") || url.Contains("youtu.be")))
             {
                 startTimeMs = ExtractYouTubeStartTimeMs(url);
             }
@@ -2204,14 +2205,14 @@ namespace XivMediaPlayer
 
             if (YtDlpManager.IsUrlSupported(url) && _ytDlpManager.IsAvailable())
             {
-                PlayViaYtDlp(url, audioGameObject, startTimeMs, isAutoSync, shareToRoom);
+                PlayViaYtDlp(url, audioGameObject, startTimeMs, isAutoSync, shareToRoom, fromStart);
             }
             else
             {
                 TuneIntoStream(url, audioGameObject, startTimeMs, null, isAutoSync, shareToRoom);
             }
         }
-        private void PlayViaYtDlp(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true)
+        private void PlayViaYtDlp(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true, bool fromStart = false)
         {
             if (_disposed) return;
             UpdateWatchHistory();
@@ -2227,6 +2228,8 @@ namespace XivMediaPlayer
             }
 
             bool userLoad = shareToRoom && !isAutoSync;
+            // A loop that is not shared must not jump to the room's position (near the end for a disconnected friend).
+            bool ownLoop = fromStart && !shareToRoom;
             _isIntentionallyPaused = false;
             _lastUrlLoadTime = DateTime.UtcNow;
 
@@ -2315,7 +2318,7 @@ namespace XivMediaPlayer
                         }
 
                         _currentMediaDurationMs = null;
-                        int directStartMs = _lastStreamIsLive ? startTimeMs : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
+                        int directStartMs = _lastStreamIsLive || ownLoop ? startTimeMs : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
                         _mediaManager.PlayStream(audioGameObject, playUrl, _config.SpatialAudioEnabled, directStartMs, null);
 
                         _currentStreamer = "Direct Stream";
@@ -2653,7 +2656,7 @@ namespace XivMediaPlayer
                         _videoWindow.IsOpen = _config.DefaultVideoOpen == 0;
 
                         _currentMediaDurationMs = resolvedDurationMs; // the room's position is capped by it
-                        int finalStartTimeMs = isLive ? 0 : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
+                        int finalStartTimeMs = isLive ? 0 : ownLoop ? startTimeMs : LoadStartTimeMs(url, startTimeMs, isAutoSync, resolutionStartTime);
 
                         if (isLive)
                         {
