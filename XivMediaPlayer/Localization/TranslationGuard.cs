@@ -106,16 +106,6 @@ namespace XivMediaPlayer.Localization
                 return true;
             }
 
-            if (text.StartsWith("Using cookies from:", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (text.StartsWith("Using cookies from browser:", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
             if (text.StartsWith("SABR download ended", StringComparison.OrdinalIgnoreCase))
             {
                 return true;

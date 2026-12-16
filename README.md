@@ -18,13 +18,8 @@ Youtube, Twitch, Vimeo, RTSP, Image URLS, etc... full supported media site list 
 
 Simply copy the video/image/music URL of your choice, click the paste icon in the video window UI, and the media will play!
 
-For youtube video playback, installing the following browser plugin will let the video player use Youtube fully logged in and prevent rate limits/bot checks.
-
-Chrome/Brave/Chromium:
-https://chromewebstore.google.com/detail/vrcvideocacher-cookies-ex/kfgelknbegappcajiflgfbjbdpbpokge
-
-Firefox:
-https://addons.mozilla.org/en-US/firefox/addon/vrcvideocachercookiesexporter/
+The plugin does not use cookies or accounts, so private, age-restricted and members-only videos do not play.
+YouTube live streams are not supported for now.
 
 Support discord:
 https://discord.gg/rtGXwMn7pX
@@ -51,7 +46,6 @@ https://raw.githubusercontent.com/mrbjnb/XivMediaPlayer/refs/heads/main/repo.jso
 - XivMediaPlayer: https://github.com/Sebane1/XivMediaPlayer
 - Dalamud: https://github.com/goatcorp/Dalamud
 - yt-dlp: https://github.com/yt-dlp/yt-dlp
-- yt-dlp-ChromeCookieUnlock: https://github.com/seproDev/yt-dlp-ChromeCookieUnlock
 - bgutil-ytdlp-pot-provider: https://github.com/Brainicism/bgutil-ytdlp-pot-provider
 - Deno: https://github.com/denoland/deno
 - FFmpeg (BtbN builds): https://github.com/BtbN/FFmpeg-Builds

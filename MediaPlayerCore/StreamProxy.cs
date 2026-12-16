@@ -330,7 +330,7 @@ namespace MediaPlayerCore
             if (!response.IsSuccessStatusCode)
             {
                 throw new InvalidOperationException(
-                    $"HLS playlist fetch failed ({(int)response.StatusCode} {response.ReasonPhrase}). YouTube live requires valid cookies.");
+                    $"HLS playlist fetch failed ({(int)response.StatusCode} {response.ReasonPhrase}).");
             }
 
             string text = response.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();

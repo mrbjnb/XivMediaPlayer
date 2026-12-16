@@ -72,7 +72,7 @@ public sealed class TwitchViewerSession : IDisposable
         };
     }
 
-    public Task StartAsync(string pageUrl, string? channelLoginHint = null, string? cookiesFilePath = null)
+    public Task StartAsync(string pageUrl, string? channelLoginHint = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         Stop();
@@ -86,7 +86,7 @@ public sealed class TwitchViewerSession : IDisposable
 
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-        _loopTask = Task.Run(() => RunAsync(channelLogin, pageUrl, cookiesFilePath, token), token);
+        _loopTask = Task.Run(() => RunAsync(channelLogin, pageUrl, token), token);
         return Task.CompletedTask;
     }
 
@@ -99,13 +99,13 @@ public sealed class TwitchViewerSession : IDisposable
         _loopTask = null;
     }
 
-    private async Task RunAsync(string channelLogin, string pageUrl, string? cookiesFilePath, CancellationToken token)
+    private async Task RunAsync(string channelLogin, string pageUrl, CancellationToken token)
     {
         try
         {
-            ApplyCookies(cookiesFilePath);
-            string? userId = TryGetUserIdFromCookies(cookiesFilePath);
-            bool loggedIn = !string.IsNullOrEmpty(userId);
+            // No login: the plugin never uses the player's Twitch account.
+            string? userId = null;
+            bool loggedIn = false;
 
             JObject streamInfo = await GqlAsync(
                 "VideoPlayerStreamInfoOverlayChannel",
@@ -353,76 +353,6 @@ public sealed class TwitchViewerSession : IDisposable
         }
 
         return parsed;
-    }
-
-    private void ApplyCookies(string? cookiesFilePath)
-    {
-        string? cookieHeader = BuildCookieHeader(cookiesFilePath);
-        _http.DefaultRequestHeaders.Remove("Cookie");
-        if (!string.IsNullOrEmpty(cookieHeader))
-        {
-            _http.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", cookieHeader);
-        }
-    }
-
-    private static string? BuildCookieHeader(string? cookiesFilePath)
-    {
-        if (string.IsNullOrEmpty(cookiesFilePath) || !File.Exists(cookiesFilePath)) return null;
-
-        var pairs = new List<string>();
-        foreach (string line in File.ReadAllLines(cookiesFilePath))
-        {
-            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
-            string[] parts = line.Split('\t');
-            if (parts.Length < 7) continue;
-
-            string domain = parts[0];
-            if (!domain.Contains("twitch.tv", StringComparison.OrdinalIgnoreCase)) continue;
-
-            string name = parts[5];
-            string value = parts[6];
-            if (string.IsNullOrEmpty(name)) continue;
-            pairs.Add($"{name}={value}");
-        }
-
-        return pairs.Count == 0 ? null : string.Join("; ", pairs);
-    }
-
-    private static string? TryGetUserIdFromCookies(string? cookiesFilePath)
-    {
-        if (string.IsNullOrEmpty(cookiesFilePath) || !File.Exists(cookiesFilePath)) return null;
-
-        foreach (string line in File.ReadAllLines(cookiesFilePath))
-        {
-            if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#')) continue;
-            string[] parts = line.Split('\t');
-            if (parts.Length < 7) continue;
-            if (!parts[0].Contains("twitch.tv", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!string.Equals(parts[5], "auth-token", StringComparison.OrdinalIgnoreCase)) continue;
-            return TryDecodeAuthTokenUserId(parts[6]);
-        }
-
-        return null;
-    }
-
-    private static string? TryDecodeAuthTokenUserId(string authToken)
-    {
-        if (string.IsNullOrWhiteSpace(authToken)) return null;
-        try
-        {
-            string[] segments = authToken.Split('.');
-            if (segments.Length < 2) return null;
-            string payload = segments[1];
-            payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
-            payload = payload.Replace('-', '+').Replace('_', '/');
-            byte[] bytes = Convert.FromBase64String(payload);
-            JObject json = JObject.Parse(Encoding.UTF8.GetString(bytes));
-            return json["user_id"]?.ToString() ?? json["sub"]?.ToString();
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static bool TryParseTwitchError(string body, out string error)

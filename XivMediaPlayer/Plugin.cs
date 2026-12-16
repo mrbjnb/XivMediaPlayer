@@ -519,7 +519,6 @@ namespace XivMediaPlayer
 
         private bool _isDisposing;
 
-        private DateTime _lastClipboardCheck = DateTime.MinValue;
         private DateTime _lastHistoryUpdate = DateTime.MinValue;
         private DateTime? _deferredTerritoryChangeTime = null;
         private DateTime _lastServerSyncFetch = DateTime.MinValue;
@@ -538,7 +537,8 @@ namespace XivMediaPlayer
         private System.Numerics.Vector3? _cachedLocalPlayerPosition = null;
         private uint _cachedLocalPlayerWorldId = 0;
 
-        private int _lastCookieHash;
+        private bool _oldCookieFileNoted;
+        private DateTime _lastLiveUnsupportedMessage = DateTime.MinValue;
         private bool _hasBeenInitialized;
 
         [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -693,7 +693,7 @@ namespace XivMediaPlayer
                 else if (MediaPlayerCore.YtDlp.YtDlpManager.IsYouTubeSessionError(ex.Message))
                 {
                     EnqueueFrameworkAction(() => PrintErrorChat(
-                        "[Media Player] YouTube rejected the session. Export fresh cookies via VRCVideoCacher (private/incognito window), restart the plugin, and retry."));
+                        "[Media Player] YouTube asks to sign in for this video. The plugin does not use accounts, so it may not play."));
                 }
             };
 
@@ -972,6 +972,17 @@ namespace XivMediaPlayer
                 }
             }
 
+            if (!_oldCookieFileNoted && _clientState.IsLoggedIn && _ytDlpManager != null)
+            {
+                _oldCookieFileNoted = true;
+                // Only a check that it is there: the file is never read, changed or deleted.
+                string? toolDir = Path.GetDirectoryName(_ytDlpManager.YtDlpPath);
+                if (toolDir != null && File.Exists(Path.Combine(toolDir, "cookies.txt")))
+                {
+                    PrintChat("[Media Player] This version no longer uses cookies. You can delete cookies.txt from the plugin folder.");
+                }
+            }
+
             if (!_hasBeenInitialized && _clientState.IsLoggedIn)
             {
                 if (!_dependencyManager.IsReady)
@@ -1129,38 +1140,7 @@ namespace XivMediaPlayer
                 }
             }
 
-            // Clipboard cookie watcher. Check every 5 seconds.
-            CheckClipboardForCookies();
-
             FlushPendingConfigSave();
-        }
-
-        private void CheckClipboardForCookies()
-        {
-            if ((DateTime.UtcNow - _lastClipboardCheck).TotalSeconds < 5) return;
-            _lastClipboardCheck = DateTime.UtcNow;
-
-            try
-            {
-                string? clipText = ImGui.GetClipboardText();
-                if (string.IsNullOrEmpty(clipText)) return;
-
-                int hash = clipText.GetHashCode();
-                if (hash == _lastCookieHash) return;
-
-                if (YtDlpManager.IsNetscapeCookieFormat(clipText))
-                {
-                    _lastCookieHash = hash;
-                    if (_ytDlpManager.SaveCookiesFromText(clipText))
-                    {
-                        _pluginLog.Info("[yt-dlp] Auto-detected YouTube cookies from clipboard.");
-                    }
-                }
-            }
-            catch
-            {
-                // Clipboard access can throw. Silently ignore.
-            }
         }
 
         private bool IsPlayerAlone()
@@ -1780,7 +1760,7 @@ namespace XivMediaPlayer
             {
                 if (!useProxy && isYouTube && YtDlpManager.IsHlsStreamUrl(resolvedStreamUrl))
                 {
-                    _pluginLog.Information("[Live] Direct HLS from CDN (VLC forwards cookies to segments).");
+                    _pluginLog.Information("[Live] Direct HLS from CDN.");
                     playUrl = resolvedStreamUrl;
                 }
                 else if (YtDlpManager.IsHlsStreamUrl(resolvedStreamUrl))
@@ -1793,7 +1773,8 @@ namespace XivMediaPlayer
                     catch (Exception ex)
                     {
                         _pluginLog.Warning(ex, "[Live] HLS proxy setup failed.");
-                        PrintErrorChatFormat("[Media Player] Live stream setup failed: {0}", ex.Message);
+                        if (isYouTube) PrintYouTubeLiveUnsupported();
+                        else PrintErrorChatFormat("[Media Player] Live stream setup failed: {0}", ex.Message);
                         return;
                     }
                 }
@@ -2209,8 +2190,7 @@ namespace XivMediaPlayer
                 LogWarning = (message, ex) => _pluginLog.Warning(ex, message)
             };
             _twitchViewerSession = session;
-            string? cookiesPath = _ytDlpManager?.CookiesFilePath;
-            _ = session.StartAsync(pageUrl, channelLoginHint, cookiesPath);
+            _ = session.StartAsync(pageUrl, channelLoginHint);
         }
 
         private void PlayRouted(string url, IMediaGameObject audioGameObject, int startTimeMs = 0, bool isAutoSync = false, bool shareToRoom = true)
@@ -2473,13 +2453,13 @@ namespace XivMediaPlayer
 
                     // Metadata fetch runs a second yt-dlp process and can trigger bot checks alongside SABR.
                     // For SABR VOD, fetch metadata after download starts. Concurrent yt-dlp processes
-                    // fight over browser cookies and can kill long downloads.
+                    // compete with each other and can kill long downloads.
                     bool isYouTubeSabr = _config.EnableSabrProxy && isYouTube && youTubeLiveProbe == false;
 
                     if (isYouTubeSabr)
                     {
                         // Lightweight title/uploader fetch. Run before SABR download starts so we
-                        // don't run two yt-dlp processes concurrently (cookie/browser contention).
+                        // don't run two yt-dlp processes concurrently.
                         try
                         {
                             metadata = await _ytDlpManager.GetLightMetadata(url);
@@ -2582,6 +2562,7 @@ namespace XivMediaPlayer
                         }
                         else
                         {
+                            if (isYouTube && youTubeLiveProbe == true) EnqueueFrameworkAction(PrintYouTubeLiveUnsupported);
                             var fallbackHeaders = metadata?.HttpHeaders;
                             EnqueueFrameworkAction(() =>
                             {
@@ -2787,6 +2768,7 @@ namespace XivMediaPlayer
                 }
 
                 _pluginLog.Warning("[Media Player] Live stream ended before any video frames were decoded.");
+                if (IsYouTubeLiveHere()) EnqueueFrameworkAction(PrintYouTubeLiveUnsupported);
                 TryEnsurePlaybackStarted(force: true);
                 return;
             }
@@ -4816,6 +4798,13 @@ namespace XivMediaPlayer
 
             _pluginLog.Warning(e.Exception, $"[Media Player] Media error: {errorMsg}");
 
+            // A live stream that fails before its first picture often reports only this.
+            if (!_playbackHasRenderedFrames && IsYouTubeLiveHere()
+                && errorMsg.Contains("encountered an error", StringComparison.OrdinalIgnoreCase))
+            {
+                EnqueueFrameworkAction(PrintYouTubeLiveUnsupported);
+            }
+
             if (!errorMsg.Contains("demux", StringComparison.OrdinalIgnoreCase))
             {
                 return;
@@ -4837,7 +4826,8 @@ namespace XivMediaPlayer
             }
             else if (_mediaErrorCount == 5)
             {
-                PrintErrorChat("[Media Player] Failed to play media after multiple attempts.");
+                if (IsYouTubeLiveHere()) EnqueueFrameworkAction(PrintYouTubeLiveUnsupported);
+                else PrintErrorChat("[Media Player] Failed to play media after multiple attempts.");
                 EnqueueFrameworkAction(() =>
                 {
                     GiveUpOnRoomLoad();
@@ -4846,6 +4836,18 @@ namespace XivMediaPlayer
                     SaveMediaStateForCurrentLocation(logSave: false);
                 });
             }
+        }
+
+        private bool IsYouTubeLiveHere()
+            => _lastStreamIsLive && _lastStreamURL != null
+                && (_lastStreamURL.Contains("youtube.com") || _lastStreamURL.Contains("youtu.be"));
+
+        /// <summary>Several failure paths can fire for one stream: say it once. Framework thread only.</summary>
+        private void PrintYouTubeLiveUnsupported()
+        {
+            if ((DateTime.UtcNow - _lastLiveUnsupportedMessage).TotalSeconds < 10) return;
+            _lastLiveUnsupportedMessage = DateTime.UtcNow;
+            PrintErrorChat("[Media Player] YouTube live streams are not supported for now.");
         }
 
         private void UpdateWatchHistory()
@@ -6294,7 +6296,7 @@ namespace XivMediaPlayer
 
             if (errorStr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube blocked the request (bot check). Please configure cookies via VRCVideoCacher or cookies.txt to play YouTube videos!"));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube asks to sign in for this video (bot check or age limit). The plugin does not use accounts: try again later or use another video."));
                 return true;
             }
 
@@ -6304,7 +6306,7 @@ namespace XivMediaPlayer
                     || errorStr.Contains("Only images are available", StringComparison.OrdinalIgnoreCase)
                     || errorStr.Contains("SABR", StringComparison.OrdinalIgnoreCase)))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or try \"YouTube SABR mode\" in settings."));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. \"YouTube SABR mode\" in settings may help, but may not work without an account."));
                 return true;
             }
 
@@ -6334,7 +6336,7 @@ namespace XivMediaPlayer
 
             if (errorStr.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube blocked the request (bot check). Please configure cookies via VRCVideoCacher or cookies.txt to play YouTube videos!"));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube asks to sign in for this video (bot check or age limit). The plugin does not use accounts: try again later or use another video."));
                 return true;
             }
 
@@ -6344,7 +6346,7 @@ namespace XivMediaPlayer
                     || errorStr.Contains("Only images are available", StringComparison.OrdinalIgnoreCase)
                     || errorStr.Contains("SABR", StringComparison.OrdinalIgnoreCase)))
             {
-                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. Check cookies in settings (VRCVideoCacher), or try \"YouTube SABR mode\" in settings."));
+                EnqueueFrameworkAction(() => PrintErrorChat("[Media Player] YouTube playback failed. \"YouTube SABR mode\" in settings may help, but may not work without an account."));
                 return true;
             }
 

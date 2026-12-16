@@ -117,12 +117,8 @@ namespace MediaPlayerCore.YtDlp
     public class YtDlpManager : IDisposable
     {
         private string _ytDlpPath;
-        private string? _cookiesPath;
         private int _preferredMaxHeight;
         private readonly object _lock = new object();
-        private TcpListener? _cookieListener;
-        private Thread? _cookieListenerThread;
-        private bool _isListeningForCookies;
 
         public bool EnableSabrProxy { get; set; } = false; // fork: off by default (the plugin sets it from its config anyway)
         private HttpListener? _sabrProxyListener;
@@ -496,108 +492,14 @@ namespace MediaPlayerCore.YtDlp
         {
             _ytDlpPath = Path.Combine(pluginDir, "yt-dlp.exe");
             _preferredMaxHeight = preferredMaxHeight;
-            _cookiesPath = FindCookiesFile();
-            StartCookieListener();
             Task.Run(CleanupOrphanedSabrTempDirs);
-        }
-
-        private void StartCookieListener()
-        {
-            try
-            {
-                _cookieListener = new TcpListener(IPAddress.Loopback, 9696);
-                _cookieListener.Start();
-
-                _isListeningForCookies = true;
-                _cookieListenerThread = new Thread(CookieListenerLoop)
-                {
-                    IsBackground = true,
-                    Name = "VRCVideoCacherCookieListener"
-                };
-                _cookieListenerThread.Start();
-            }
-            catch (Exception ex)
-            {
-                OnError?.Invoke(this, new Exception("Failed to start VRCVideoCacher cookie listener. Port 9696 might be in use.", ex));
-            }
-        }
-
-        private void CookieListenerLoop()
-        {
-            while (_isListeningForCookies && _cookieListener != null)
-            {
-                try
-                {
-                    using var client = _cookieListener.AcceptTcpClient();
-                    using var stream = client.GetStream();
-                    using var reader = new StreamReader(stream, Encoding.UTF8);
-
-                    string? line;
-                    int contentLength = 0;
-                    bool isPost = false;
-
-                    // Read HTTP headers
-                    while (!string.IsNullOrEmpty(line = reader.ReadLine()))
-                    {
-                        if (line.StartsWith("POST")) isPost = true;
-                        if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (int.TryParse(line.Substring(15).Trim(), out int len))
-                            {
-                                contentLength = len;
-                            }
-                        }
-                    }
-
-                    if (isPost && contentLength > 0)
-                    {
-                        char[] bodyChars = new char[contentLength];
-                        int read = reader.ReadBlock(bodyChars, 0, contentLength);
-                        string body = new string(bodyChars, 0, read);
-
-                        if (!string.IsNullOrEmpty(body) && body.Contains(".youtube.com"))
-                        {
-                            string filtered = FilterCookies(body);
-                            if (IsYouTubeLoginCookiesValid(filtered))
-                            {
-                                SaveCookiesFromText(filtered, "VRCVideoCacher browser extension");
-                                OnStatusUpdate?.Invoke(this, "Successfully processed authenticated cookies from extension!");
-                            }
-                            else
-                            {
-                                OnStatusUpdate?.Invoke(this, "Received extension cookies without LOGIN_INFO (not logged in). Ignoring to prevent YouTube 403s.");
-                            }
-                        }
-                    }
-
-                    // Send a CORS-friendly 200 OK
-                    string response = "HTTP/1.1 200 OK\r\n" +
-                                      "Access-Control-Allow-Origin: *\r\n" +
-                                      "Access-Control-Allow-Methods: POST, OPTIONS\r\n" +
-                                      "Access-Control-Allow-Headers: Content-Type\r\n" +
-                                      "Connection: close\r\n\r\nOK";
-                    byte[] buffer = Encoding.UTF8.GetBytes(response);
-                    stream.Write(buffer, 0, buffer.Length);
-                }
-                catch (SocketException)
-                {
-                    // Thrown when the listener is stopped/aborted
-                    break;
-                }
-                catch (Exception e)
-                {
-                    OnError?.Invoke(this, new Exception("Error receiving cookies via TcpListener.", e));
-                }
-            }
         }
 
         public void Dispose()
         {
-            _isListeningForCookies = false;
             _isProxyListening = false;
             try
             {
-                _cookieListener?.Stop();
                 _sabrProxyListener?.Stop();
             }
             catch { }
@@ -845,11 +747,6 @@ namespace MediaPlayerCore.YtDlp
                 _bgutilServerGate.Release();
             }
         }
-
-        /// <summary>
-        /// Returns true if a valid cookies file was found (e.g. from VRCVideoCacher).
-        /// </summary>
-        public bool HasCookies => !string.IsNullOrEmpty(_cookiesPath) && File.Exists(_cookiesPath);
 
         /// <summary>
         /// Returns true if the yt-dlp binary exists at the configured path.
@@ -1210,13 +1107,6 @@ namespace MediaPlayerCore.YtDlp
                                 SabrSession session = StartSabrSession(url, isLive);
                                 if (session.Failed)
                                 {
-                                    if (sabrAttempt == 0 && (HasCookies || !string.IsNullOrEmpty(CookieBrowser)) && IsCookieAuthFailure(session.Error))
-                                    {
-                                        OnStatusUpdate?.Invoke(this, "YouTube cookies rejected (403/expired). Discarding invalid cookies and retrying with PO Token...");
-                                        InvalidateCookies();
-                                        continue;
-                                    }
-
                                     if (sabrAttempt == 0 && IsPoTokenProviderFailure(session.Error))
                                     {
                                         OnStatusUpdate?.Invoke(this, "PO Token server unreachable; restarting YouTube helper...");
@@ -1233,13 +1123,6 @@ namespace MediaPlayerCore.YtDlp
                                 if (resolvedPaths != null)
                                 {
                                     return resolvedPaths;
-                                }
-
-                                if (sabrAttempt == 0 && (HasCookies || !string.IsNullOrEmpty(CookieBrowser)) && IsCookieAuthFailure(session.Error))
-                                {
-                                    OnStatusUpdate?.Invoke(this, "YouTube cookies rejected (403/expired). Discarding invalid cookies and retrying with PO Token...");
-                                    InvalidateCookies();
-                                    continue;
                                 }
 
                                 if (sabrAttempt == 0 && IsPoTokenProviderFailure(session.Error))
@@ -1507,12 +1390,8 @@ namespace MediaPlayerCore.YtDlp
           "https://github.com/yt-dlp/yt-dlp/releases/latest";
         private static readonly SemaphoreSlim _wineYtDlpGate = new(1, 1);
         private string YtDlpInternalDir => Path.Combine(PluginDir, "_internal");
-        private const string ChromeCookieUnlockUrl =
-          "https://github.com/seproDev/yt-dlp-ChromeCookieUnlock/releases/latest/download/yt-dlp-ChromeCookieUnlock.zip";
-
         private string PluginDir => Path.GetDirectoryName(_ytDlpPath) ?? ".";
         private string PluginsDir => Path.Combine(PluginDir, "yt-dlp-plugins");
-        private string ChromeCookieUnlockPath => Path.Combine(PluginsDir, "yt-dlp-ChromeCookieUnlock.zip");
         private string DenoPath => Path.Combine(PluginDir, "deno.zip");
 
         /// <summary>
@@ -1530,7 +1409,6 @@ namespace MediaPlayerCore.YtDlp
             }
 
             // Download companion tools if missing
-            await EnsureChromeCookieUnlock();
             await EnsureDeno();
             await EnsureFfmpeg();
             if (EnableSabrProxy)
@@ -1542,18 +1420,6 @@ namespace MediaPlayerCore.YtDlp
             if (IsAvailable())
             {
                 await SelfUpdate();
-            }
-
-            // Report cookie status
-            if (HasCookies)
-            {
-                OnStatusUpdate?.Invoke(this, $"Using cookies from: {_cookiesPath}");
-            } else if (!string.IsNullOrEmpty(CookieBrowser))
-            {
-                OnStatusUpdate?.Invoke(this, $"Using cookies from browser: {CookieBrowser}");
-            } else
-            {
-                OnStatusUpdate?.Invoke(this, "No YouTube cookies found. Place cookies.txt in plugin dir, or install VRCVideoCacher browser extension.");
             }
         }
 
@@ -1702,19 +1568,7 @@ namespace MediaPlayerCore.YtDlp
         }
 
         /// <summary>
-        /// Downloads the ChromeCookieUnlock plugin if missing.
-        /// Placed in yt-dlp-plugins/ next to yt-dlp.exe so it's auto-discovered.
-        /// </summary>
-        private async Task EnsureChromeCookieUnlock()
-        {
-            if (File.Exists(ChromeCookieUnlockPath)) return;
-            Directory.CreateDirectory(PluginsDir);
-            await DownloadFile(ChromeCookieUnlockUrl, ChromeCookieUnlockPath, "ChromeCookieUnlock plugin");
-        }
-
-        /// <summary>
-        /// Downloads the ChromeCookieUnlock plugin if missing.
-        /// Placed in yt-dlp-plugins/ next to yt-dlp.exe so it's auto-discovered.
+        /// Downloads Deno if missing.
         /// </summary>
         private async Task EnsureDeno()
         {
@@ -1856,79 +1710,13 @@ namespace MediaPlayerCore.YtDlp
         }
 
         /// <summary>
-        /// Builds HTTP headers for VLC/proxy playback, including cookies from cookies.txt when needed.
+        /// Builds HTTP headers for VLC/proxy playback.
         /// </summary>
         public Dictionary<string, string> BuildPlaybackHeaders(
             Dictionary<string, string>? primary,
             Dictionary<string, string>? secondary,
             string pageUrl)
-        {
-            var merged = MergeStreamHeaders(primary, secondary, pageUrl);
-            if (!merged.ContainsKey("Cookie"))
-            {
-                string? cookieHeader = BuildCookieHeaderForStreaming();
-                if (!string.IsNullOrEmpty(cookieHeader))
-                {
-                    merged["Cookie"] = cookieHeader;
-                }
-            }
-
-            return merged;
-        }
-
-        /// <summary>
-        /// Builds a Cookie header from the Netscape cookies.txt (YouTube / googlevideo domains).
-        /// </summary>
-        public string? BuildCookieHeaderForStreaming()
-        {
-            if (!HasCookies)
-            {
-                return null;
-            }
-
-            try
-            {
-                var pairs = new List<string>();
-                foreach (string line in File.ReadAllLines(_cookiesPath!))
-                {
-                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
-                    {
-                        continue;
-                    }
-
-                    string[] parts = line.Split('\t');
-                    if (parts.Length < 7)
-                    {
-                        continue;
-                    }
-
-                    string domain = parts[0];
-                    if (!domain.Contains("youtube", StringComparison.OrdinalIgnoreCase)
-                        && !domain.Contains("googlevideo", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    if (long.TryParse(parts[4], out long expiry) && expiry > 0 && expiry < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-                    {
-                        continue;
-                    }
-
-                    string name = parts[5];
-                    string value = parts[6];
-                    if (!string.IsNullOrEmpty(name))
-                    {
-                        pairs.Add($"{name}={value}");
-                    }
-                }
-
-                return pairs.Count > 0 ? string.Join("; ", pairs) : null;
-            }
-            catch
-            {
-                return null;
-            }
-        }
+            => MergeStreamHeaders(primary, secondary, pageUrl);
 
         private static YtDlpMetadata? TryParseYtDlpJson(string? result)
         {
@@ -1993,8 +1781,8 @@ namespace MediaPlayerCore.YtDlp
         {
             return await Task.Run(() =>
             {
-                // Inject cookies if available (e.g. from VRCVideoCacher browser extension)
-                string fullArgs = (withCommonArgs ? BuildCommonArgs(isLiveYouTube, forceYouTubeClient) : "") + arguments;
+                // --ignore-config: the player's own yt-dlp.conf could add a login to the request.
+                string fullArgs = "--ignore-config " + (withCommonArgs ? BuildCommonArgs(isLiveYouTube, forceYouTubeClient) : "") + arguments;
                 var psi = new ProcessStartInfo
                 {
                     FileName = _ytDlpPath,
@@ -2054,152 +1842,6 @@ namespace MediaPlayerCore.YtDlp
             });
         }
 
-        /// <summary>
-        /// Looks for a cookies file in order of priority:
-        /// 1. Plugin directory (cookies.txt, user-provided or auto-saved from clipboard)
-        /// 2. VRCVideoCacher's youtube_cookies.txt (from browser extension)
-        /// </summary>
-        private string? FindCookiesFile()
-        {
-            // 1. Check plugin directory first
-            string pluginDir = Path.GetDirectoryName(_ytDlpPath) ?? ".";
-            string localCookies = Path.Combine(pluginDir, "cookies.txt");
-            if (File.Exists(localCookies)) return localCookies;
-
-            // 2. Check VRCVideoCacher's youtube_cookies.txt
-            string vrcCookies = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VRCVideoCacher", "youtube_cookies.txt");
-            if (File.Exists(vrcCookies)) return vrcCookies;
-
-            return null;
-        }
-
-        public bool HasCookiesFile => FindCookiesFile() != null;
-
-        /// <summary>Netscape cookies.txt path used for yt-dlp and Twitch viewer telemetry.</summary>
-        public string? CookiesFilePath => FindCookiesFile();
-
-        /// <summary>
-        /// Returns the path where cookies.txt will be saved (plugin directory).
-        /// </summary>
-        public string CookiesSavePath => Path.Combine(
-          Path.GetDirectoryName(_ytDlpPath) ?? ".", "cookies.txt");
-
-        /// <summary>
-        /// Checks if text looks like Netscape cookie format (tab-separated, 7 fields per line).
-        /// Used for auto-detecting cookies on the clipboard.
-        /// </summary>
-        public static bool IsNetscapeCookieFormat(string? text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return false;
-
-            var lines = text.Split('\n')
-              .Select(l => l.Trim())
-              .Where(l => !string.IsNullOrEmpty(l) && !l.StartsWith("#"))
-              .ToArray();
-
-            if (lines.Length < 2) return false;
-
-            // At least half the non-comment lines should be 7-field tab-separated
-            int validCount = 0;
-            foreach (var line in lines)
-            {
-                var parts = line.Split('\t');
-                if (parts.Length == 7 && (parts[0].Contains('.') || parts[0] == "localhost"))
-                {
-                    validCount++;
-                }
-            }
-
-            return validCount >= 2 && validCount >= lines.Length / 2;
-        }
-
-        /// <summary>
-        /// Filters out cookies that cause YouTube auth issues (matching VRCVideoCacher rules,
-        /// e.g. stripping cookies whose names start with "ST-").
-        /// </summary>
-        public static string FilterCookies(string cookies)
-        {
-            if (string.IsNullOrEmpty(cookies)) return string.Empty;
-            var lines = cookies.Split('\n');
-            var filtered = lines.Where(line =>
-            {
-                var parts = line.Split('\t');
-                // Netscape format: domain flag path secure expiration name value
-                // Skip lines where the cookie name (index 5) starts with "ST-"
-                return parts.Length < 6 || !parts[5].StartsWith("ST-", StringComparison.Ordinal);
-            });
-            return string.Join('\n', filtered);
-        }
-
-        /// <summary>
-        /// Verifies whether YouTube cookies contain a valid signed-in account session (LOGIN_INFO).
-        /// </summary>
-        public static bool IsYouTubeLoginCookiesValid(string? cookies)
-        {
-            if (string.IsNullOrEmpty(cookies)) return false;
-            return cookies.Contains("youtube.com", StringComparison.OrdinalIgnoreCase)
-                && cookies.Contains("LOGIN_INFO", StringComparison.Ordinal);
-        }
-
-        /// <summary>
-        /// Invalidates the active cookie file (e.g. when YouTube returns 403 or cookies expired),
-        /// removing it so yt-dlp falls back cleanly to the PO Token provider.
-        /// </summary>
-        public void InvalidateCookies()
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(_cookiesPath) && File.Exists(_cookiesPath))
-                {
-                    File.Delete(_cookiesPath);
-                }
-            }
-            catch { }
-
-            _cookiesPath = null;
-            CookieBrowser = null;
-        }
-
-        /// <summary>
-        /// Checks whether yt-dlp error output indicates expired or rejected YouTube cookies.
-        /// </summary>
-        public static bool IsCookieAuthFailure(string? text)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return false;
-
-            return text.Contains("cookies are no longer valid", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("rotated in the browser", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("HTTP Error 403: Forbidden", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("unable to download video data: HTTP Error 403", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("Failed to decrypt with DPAPI", StringComparison.OrdinalIgnoreCase);
-        }
-
-        /// <summary>
-        /// Saves cookie text to the plugin directory and updates the cookie path.
-        /// Returns true if saved successfully.
-        /// </summary>
-        public bool SaveCookiesFromText(string cookieText, string source = "clipboard")
-        {
-            try
-            {
-                string filtered = FilterCookies(cookieText);
-                File.WriteAllText(CookiesSavePath, filtered);
-                _cookiesPath = CookiesSavePath;
-                OnStatusUpdate?.Invoke(this, $"YouTube cookies saved from {source}.");
-                return true;
-            } catch (Exception e)
-            {
-                OnError?.Invoke(this, new Exception("Failed to save cookies: " + e.Message, e));
-                return false;
-            }
-        }
-
-        /// <summary>
-        /// Optional: set to a browser name (chrome, firefox, edge) to use
-        /// yt-dlp's --cookies-from-browser feature instead of a cookie file.
-        /// </summary>
-        public string? CookieBrowser { get; set; }
-
         private async Task<string[]?> ResolveDirectStreamUrlsAsync(string url, string formatArg, bool isLiveYouTube)
         {
             string[]? streamUrls = await TryGetStreamUrlsAsync(url, formatArg, isLiveYouTube, forceYouTubeClient: null);
@@ -2244,11 +1886,6 @@ namespace MediaPlayerCore.YtDlp
             }
             catch (Exception e)
             {
-                if ((HasCookies || !string.IsNullOrEmpty(CookieBrowser)) && IsCookieAuthFailure(e.Message))
-                {
-                    OnStatusUpdate?.Invoke(this, "YouTube cookies rejected during direct stream resolution. Discarding invalid cookies...");
-                    InvalidateCookies();
-                }
                 OnError?.Invoke(this, e);
                 return null;
             }
@@ -2274,7 +1911,7 @@ namespace MediaPlayerCore.YtDlp
             }
             catch
             {
-                // Non-fatal; BuildPlaybackHeaders still adds cookies and YouTube defaults.
+                // Non-fatal; BuildPlaybackHeaders still adds YouTube defaults.
             }
         }
 
@@ -2294,7 +1931,7 @@ namespace MediaPlayerCore.YtDlp
         }
 
         /// <summary>
-        /// Builds the common argument prefix (cookies, etc.) for all yt-dlp calls.
+        /// Builds the common argument prefix for all yt-dlp calls.
         /// </summary>
         private string BuildCommonArgs(bool isLiveYouTube = false, string? forceYouTubeClient = null)
         {
@@ -2308,15 +1945,6 @@ namespace MediaPlayerCore.YtDlp
 
             args += "--remote-components ejs:github --socket-timeout 30 ";
 
-            // Cookie injection
-            if (!string.IsNullOrEmpty(CookieBrowser))
-            {
-                args += $"--cookies-from-browser {CookieBrowser} ";
-            } else if (HasCookies)
-             {
-                args += $"--cookies {QuotedYtDlpPath(_cookiesPath!)} ";
-            }
-
             return args;
         }
 
@@ -2329,8 +1957,6 @@ namespace MediaPlayerCore.YtDlp
         private string BgutilNodeModulesDir => Path.Combine(BgutilServerWorkDir, "node_modules");
         private string BgutilReadyMarker => Path.Combine(BgutilServerWorkDir, ".xivmp-deno-ready-v3");
 
-        private bool HasYouTubeAuth => HasCookies || !string.IsNullOrEmpty(CookieBrowser);
-
         private string BuildYouTubeExtractorArgs(bool isLive, bool includeSabrFormats, string? forceClient = null)
         {
             // Normal videos: let yt-dlp pick its own default clients (tv_samsung, web_embedded, web /
@@ -2340,9 +1966,7 @@ namespace MediaPlayerCore.YtDlp
             string? clients = forceClient;
             if (clients == null && isLive && !includeSabrFormats)
             {
-                clients = HasYouTubeAuth
-                    ? (_bgutilServerReady ? "android,web,mweb" : "android,web_embedded")
-                    : "android,web_embedded";
+                clients = "android,web_embedded";
             }
 
             var parts = new List<string>
@@ -2516,7 +2140,7 @@ namespace MediaPlayerCore.YtDlp
 
         private string BuildSabrDownloadArgs(string url, bool isLive, string outputTemplate)
         {
-            string args = "--extractor-args \"youtubetab:skip=authcheck\" ";
+            string args = "--ignore-config --extractor-args \"youtubetab:skip=authcheck\" ";
             args += $"--extractor-args \"{BuildSabrYouTubeExtractorArgs(isLive)}\" ";
             args += BuildPotProviderExtractorArgs();
 
@@ -2535,15 +2159,6 @@ namespace MediaPlayerCore.YtDlp
 
             // SABR merged formats cannot be partially downloaded (--download-sections aborts).
             // Resume is handled by downloading from the start and deferred seek in MediaObject.
-
-            if (!string.IsNullOrEmpty(CookieBrowser))
-            {
-                args += $"--cookies-from-browser {CookieBrowser} ";
-            }
-            else if (HasCookies)
-            {
-                args += $"--cookies {QuotedYtDlpPath(_cookiesPath!)} ";
-            }
 
             string ffmpegPath = Path.Combine(PluginDir, "ffmpeg.exe");
             if (File.Exists(ffmpegPath))

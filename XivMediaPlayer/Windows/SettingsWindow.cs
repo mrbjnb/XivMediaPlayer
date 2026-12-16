@@ -380,46 +380,13 @@ namespace XivMediaPlayer.Windows
                 _plugin.Config.Save();
             }
             ImGui.TextWrapped(
-              Localize("Videos: buffered local download for reliable playback and seeking. Live streams are detected automatically and play via HLS instead. Requires cookies for most YouTube content."));
+              Localize("Videos: buffered local download for reliable playback and seeking. Live streams are detected automatically and play via HLS instead. SABR mode may not work without an account."));
 
             DrawYouTubeHelperSection();
 
             ImGui.Spacing();
             ImGui.TextColored(new Vector4(0.5f, 0.5f, 0.5f, 1f),
               Localize("yt-dlp is automatically downloaded and updated."));
-
-            if (_plugin.YtDlpManager != null && !_plugin.YtDlpManager.HasCookiesFile)
-            {
-                ImGui.Spacing();
-                ImGui.TextColored(new Vector4(1f, 0.3f, 0.3f, 1f), Localize("Warning: No cookies.txt found!"));
-                ImGui.TextWrapped(Localize("YouTube now heavily blocks players without cookies. To fix this, install the VRCVideoCacher extension in your browser to sync cookie data locally."));
-
-                if (ImGui.Button(Localize("Chrome/Edge/Brave Extension")))
-                {
-                    try
-                    {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                        {
-                            FileName = "https://chromewebstore.google.com/detail/vrcvideocacher-cookies-ex/kfgelknbegappcajiflgfbjbdpbpokge",
-                            UseShellExecute = true
-                        });
-                    }
-                    catch { }
-                }
-                ImGui.SameLine();
-                if (ImGui.Button(Localize("Firefox Extension")))
-                {
-                    try
-                    {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                        {
-                            FileName = "https://addons.mozilla.org/en-US/firefox/addon/vrcvideocachercookiesexporter/",
-                            UseShellExecute = true
-                        });
-                    }
-                    catch { }
-                }
-            }
         }
 
         private void DrawYouTubeHelperSection()
