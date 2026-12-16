@@ -6,8 +6,9 @@
 - Original server code (`XivMediaPlayer.Server/`) is Sebane1's and no longer used by this fork; the fork's server is the separate repo `mrbjnb/XivMediaPlayer-Server`.
 
 ## Paste a link, in short
-1. The user pastes a link; `Plugin.cs` resolves it with yt-dlp (`YtDlpManager.ResolveOnceAsync`: one run returns title, length, headers and stream links; if it fails, an older multi-run path is used).
-2. For normal videos the plugin first checks whether the site supports byte ranges. If it does, VLC opens the stream link directly. If not, or if the check is refused, `StreamProxy` (a local HTTP relay) downloads the video and VLC opens the relay address. If that download fails, the relay answers HTTP 502. YouTube live streams normally open directly.
+1. No cookies or accounts are used anywhere; yt-dlp always starts with `--ignore-config`.
+   The user pastes a link; `Plugin.cs` resolves it with yt-dlp (`YtDlpManager.ResolveOnceAsync`: one run returns title, length, headers and stream links; if it fails, an older multi-run path is used).
+2. For normal videos the plugin first checks whether the site supports byte ranges. If it does, VLC opens the stream link directly. If not, or if the check is refused, `StreamProxy` (a local HTTP relay) downloads the video and VLC opens the relay address. If that download fails, the relay answers HTTP 502. YouTube live streams are not supported for now.
 3. `MediaObject` (VLC) plays; frames are drawn on the TV.
 
 ## Watch-together (room) in short
@@ -16,7 +17,8 @@
   - New link: load it paused (`BeginRoomPendingLoad`), report `loaded` or `loadFailed` (60 s limit, `RoomSyncLoadTimeout`).
   - Waiting or paused room: hold the video paused (`HoldForRoom`, flag `_roomHoldsPlayback`). `HoldForRoom` returns at once if the video cannot pause, and `Pause()` does nothing while VLC is busy; nothing retries it.
   - `UpdateRoomSettle` gives a loaded video 3 s to confirm it is paused before reporting loaded.
-  - Playing room: start at the scheduled time, jump if more than 1 s off (`RoomSyncJumpThresholdMs`).
+  - Playing room: start at the scheduled time. A friend more than 1 s off (`RoomSyncJumpThresholdMs`) jumps a little ahead, buffers paused and starts when the room gets there (`StartRoomJump`, `UpdateRoomJumpWait`).
+  - Loop: only the host's moves the room (a new load of the same link); a friend loads it anew.
   - Host: sends a tick every 2 s while playing (`UpdateRoomHostTick`) and sees status icons over nearby players' heads (matched by player hash).
 - Only user actions reach the room; a private (local-only) video does not control it.
 
@@ -27,7 +29,9 @@
 | 2026-12-14 | Own sync server (separate repo); plugin no longer talks to Sebane1's server | Instant push, ready tracking, shared start time |
 | 2026-12-14 | Banners, venue settings, watch-party events and Discord login switched off (`ServerFeatures.cs`) | Scope is TVs and media sync only |
 | 2026-12-14 | Keep VLC 3.0.18 for now | Stable VLC 3 is the only stable line; no evidence a newer 3.0.x reads time more exactly; an update would need a version check for existing users |
-| 2026-12-15 | Jump to the host's time on the first check over 1 s off, check on every 2 s update | User's choice |
+| 2026-12-15 | Correct a friend on the first check over 1 s off, check on every 2 s update | User's choice |
+| 2026-12-16 | One jump ahead, buffer paused, start with the room (replaces the jump to the host's exact time) | The video buffered after each jump and was behind again |
+| 2026-12-16 | No cookies or accounts | Nobody's account may be put at risk |
 | 2026-12-15 | No automatic speed change while playing | User: speed fixing would ruin the video |
 | 2026-12-15 | Only user actions reach the room; a private video does not control it | Review finding |
 | 2026-12-15 | One yt-dlp run per link (`ResolveOnceAsync`) | Four runs froze the game four times under Wine |

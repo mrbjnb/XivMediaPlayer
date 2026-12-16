@@ -6,7 +6,7 @@ Dalamud plugin (C#, .NET 10) that plays video, audio and images on in-game TVs. 
 - a lyrics and subtitles box with translation
 - a watch-together client for the own sync server (github.com/mrbjnb/XivMediaPlayer-Server, folder `repos/server`)
 
-Licence AGPL-3.0; keep the credit to Sebane1. Current work branch: `test/room-sync`. Normal release is still 0.1.7.9; testing release is 0.1.8.3.
+Licence AGPL-3.0; keep the credit to Sebane1. Current work branch: `test/room-sync`. Normal release is still 0.1.7.9; testing release is 0.1.8.4.
 
 ## Scope
 - TVs and media sync (watch together) on the own server. Nothing goes to Sebane1's server any more.

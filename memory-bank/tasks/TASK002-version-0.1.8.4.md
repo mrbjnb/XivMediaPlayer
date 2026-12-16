@@ -2,13 +2,13 @@
 
 **Status:** In Progress  
 **Added:** 2026-12-15  
-**Updated:** 2026-12-15
+**Updated:** 2026-12-16
 
 ## For the human
 - Goal: videos load for the friend; everyone's video stays paused until all are ready or the host presses Play.
-- Works: all four commits are written locally (not compiled on this PC, not pushed).
-- Blocked: needs your OK to push; then the GitHub build, a code review and the in-game test.
-- Next decision: approve the push, later the tag `testing_0.1.8.4`.
+- Works (tested with three players): waiting for the link, pausing, the loading icon. Released as `testing_0.1.8.4`.
+- Open: the check mark icon is not confirmed yet.
+- Next decision: none here; the check mark is looked at in the 0.1.8.5 test (TASK003).
 
 ## Original Request (summarised)
 After testing 0.1.8.3 with one friend (both on 0.1.8.3), the user reported: the friend cannot load any video, the host's video starts without waiting, and no icon is seen above the friend. The user also asked to keep `/xllog` quiet (hence a separate "Sync debug log").
@@ -46,17 +46,17 @@ Release: baseline run 49502530027 (0 errors, 413 warnings); required: 0 errors, 
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 60% (implemented; GitHub build, code review and in-game test pending)
+**Overall Status:** In Progress - 90% (released and tested; check mark not confirmed)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
 |----|-------------|--------|---------|-------|
-| 2.1 | Sync debug log checkbox | Implemented | 2026-12-15 | Not compiled yet |
-| 2.2 | Wait until the link works | Implemented | 2026-12-15 | Not compiled yet |
-| 2.3 | Keep the video paused while the room waits | Implemented | 2026-12-15 | Not compiled yet |
-| 2.4 | Seek-bar and skip fixes | Implemented | 2026-12-15 | Not compiled yet |
-| 2.5 | GitHub build, code review, push, tag | Not Started | 2026-12-15 | Ask before push and tag |
-| 2.6 | In-game test (table below) | Not Started | 2026-12-15 | Tick `Note.txt` only after it passes |
+| 2.1 | Sync debug log checkbox | Released | 2026-12-16 | Built in `testing_0.1.8.4` |
+| 2.2 | Wait until the link works | Released | 2026-12-16 | Built in `testing_0.1.8.4` |
+| 2.3 | Keep the video paused while the room waits | Released | 2026-12-16 | Built in `testing_0.1.8.4` |
+| 2.4 | Seek-bar and skip fixes | Released | 2026-12-16 | Built in `testing_0.1.8.4` |
+| 2.5 | GitHub build, push, tag | Completed | 2026-12-15 | 0 errors, 413 warnings; code review not recorded here |
+| 2.6 | In-game test (table below) | Partly done | 2026-12-16 | Check mark not confirmed |
 
 ## Test table (both players on 0.1.8.4, both tick "Sync debug log" first and export it after)
 | Test | Expected |
@@ -77,3 +77,10 @@ If the icon is still missing, the member line on the host decides: missing or 0 
 ### 2026-12-15
 - Planned after the 0.1.8.3 test; recorded as Pending. Plan review passed.
 - Built the four commits locally (sync debug log; link wait; repeated pause; seek-bar and skip fixes), changed `CHANGELOG.md` and this memory bank. Nothing compiled or pushed: the build runs on GitHub after the push. Implemented only; code review and in-game test are not done.
+
+### 2026-12-15 (release)
+- Pushed; dev build 0 errors, 413 warnings; testing release `testing_0.1.8.4` published.
+
+### 2026-12-16
+- Test with three players: waiting for links, pausing and the loading icon work. The check mark is not confirmed.
+- New problems (finished videos play again, repeated jumps, bot check, cookies) moved to TASK003.

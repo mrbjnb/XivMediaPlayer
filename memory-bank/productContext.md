@@ -8,7 +8,8 @@ Wishes the user stated (design notes, 2026-12-11 to 2026-12-15); in-game confirm
 - The host pastes a link; it does not play at once. Everyone loads it paused, and it starts for everyone at the same moment when all have loaded. The host can press Play any time to start now (covers a stuck friend); late loaders jump to the right time.
 - The host sees a small icon over each friend's head: loading circle, then a check mark, or an X if their load failed or the connection was lost. Friends see only "Waiting for everyone to load" and a loading circle on the TV screen.
 - Someone who arrives mid-video loads it and jumps to the host's time; nobody else pauses.
-- No automatic speed changes while playing. A friend jumps to the host's time on the first check over 1 s off (checked every 2 s). Small gaps of 1-2 s are fine.
+- No automatic speed changes while playing. A friend more than 1 s off (checked every 2 s) makes one jump: stands still for a moment, then plays in sync. Small gaps of 1-2 s are fine.
+- Nobody's account is ever used (no cookies).
 - Pasting a link must not freeze the game (the user reported lag in 0.1.8.2; none in 0.1.8.3).
 - Anyone in the area controls the video, unless a TV there is locked by someone else.
 

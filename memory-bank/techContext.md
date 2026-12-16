@@ -11,7 +11,7 @@
 - No automated plugin tests exist. Baseline: dev build run 49502530027, 0 errors, 413 warnings. A change must not add errors or warnings.
 - Push to `test/**`: `Test build (dev plugin)` makes a zip for a Dalamud dev plugin (no release, no `repo.json` change).
 - Tag `testing_<version>`: `Testing Release` publishes a test version and updates `repo.json`. A tag without `testing_` is a normal release (`release.yml`). Write release text under `## <version>` in `CHANGELOG.md` first.
-- Testing release 0.1.8.3 = tag `testing_0.1.8.3` = `d84d3c0`. Normal release is 0.1.7.9.
+- Testing release 0.1.8.4 = tag `testing_0.1.8.4` = `737f305`. Normal release is 0.1.7.9.
 - Ask before any push and before any tag. A push to a `test/**` branch starts a dev build, so it can wait and go with the next change.
 - Plugin changes needing a server change: server first (its `main` deploys on every push).
 

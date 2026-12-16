@@ -1,7 +1,8 @@
 # Tasks Index
 
 ## In Progress
-- [TASK002] Version 0.1.8.4: friend's videos fail, host's video does not stay paused - implemented (4 commits), GitHub build, code review and in-game test pending
+- [TASK003] Version 0.1.8.5: cookies removed, bot check, finished videos, Loop, one good jump, icon - implemented (5 commits), GitHub build, code review and in-game test pending
+- [TASK002] Version 0.1.8.4: friend's videos fail, host's video does not stay paused - released and tested; check mark not confirmed
 
 ## Pending
 

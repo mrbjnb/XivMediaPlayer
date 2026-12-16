@@ -2,6 +2,15 @@
 
 Write the changes under `## <version>` before tagging a release. The release uses that part as its text.
 
+## 0.1.8.5
+- Removed: the plugin no longer reads, saves or sends cookies, and it ignores your own yt-dlp config file
+- Fixed: finished videos playing again
+- Fixed: the Loop button works again (in a room, the host's button counts). If you switched it on earlier, your videos now repeat
+- Fixed: repeated small jumps when a friend is behind
+- Changed: when YouTube asks for a bot check, the plugin waits and tries once more
+- Changed: the status icon is just above the name
+- Known: YouTube live streams and videos that need an account may not play
+
 ## 0.1.8.4
 - Fixed: YouTube videos failing to load for a friend (the plugin now waits until the link works)
 - Fixed: a room video no longer starts early; it stays paused until everyone is ready or the host presses Play

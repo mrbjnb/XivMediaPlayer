@@ -43,7 +43,12 @@ namespace XivMediaPlayer
         private static readonly TimeSpan RoomSyncJumpWaitLimit = TimeSpan.FromSeconds(15);
         /// <summary>When the room stops, a video with this little left is allowed to finish.</summary>
         private const long RoomSyncFinishMs = 3000;
+        /// <summary>Icon height above the character, when the game gives no name tag position at all.</summary>
         private const float RoomSyncHeadIconHeight = 2.1f;
+        /// <summary>Icon radius 11 + background 4 + a small gap: from the icon's centre to the top of the name.</summary>
+        private const float RoomSyncHeadIconAboveName = 17f;
+        /// <summary>The same from the bottom of the name tag, when the tag itself is hidden or not found.</summary>
+        private const float RoomSyncHeadIconAboveTagBottom = 45f;
 
         private RoomSyncClient? _roomSync;
         private string _roomSyncServerUrl = string.Empty;
@@ -1523,8 +1528,7 @@ namespace XivMediaPlayer
                     string hash = ComputePlayerIdHash(pc.Name.TextValue, pc.CurrentWorld.RowId);
                     if (!statusByHash.TryGetValue(hash, out var status)) continue;
 
-                    var head = pc.Position + new Vector3(0f, RoomSyncHeadIconHeight, 0f);
-                    if (!_gameGui.WorldToScreen(head, out var screen)) continue;
+                    if (!TryGetRoomIconPosition(pc, out var screen)) continue;
                     DrawRoomStatusIcon(drawList, screen, status);
                 }
             }
@@ -1533,6 +1537,66 @@ namespace XivMediaPlayer
                 _pluginLog.Warning(ex, "[RoomSync] Could not draw status icons.");
                 _roomMembers = new List<RoomSyncMember>(); // don't retry every frame
             }
+        }
+
+        /// <summary>Just above the player's name; with a hidden or unknown name tag, still near it.</summary>
+        private unsafe bool TryGetRoomIconPosition(Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter pc, out Vector2 position)
+        {
+            if (TryGetNameTagTop(pc.Address, out var top))
+            {
+                // The game's UI coordinates do not include the game window's position.
+                position = ImGui.GetMainViewport().Pos + top - new Vector2(0f, RoomSyncHeadIconAboveName);
+                return true;
+            }
+
+            // WorldToScreen results already include the window's position.
+            var gameObject = (FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject*)pc.Address;
+            if (gameObject != null)
+            {
+                var tagBottom = new FFXIVClientStructs.FFXIV.Common.Math.Vector3();
+                gameObject->GetNamePlateWorldPosition(&tagBottom);
+                if (_gameGui.WorldToScreen(tagBottom, out position))
+                {
+                    position.Y -= RoomSyncHeadIconAboveTagBottom;
+                    return true;
+                }
+            }
+
+            return _gameGui.WorldToScreen(pc.Position + new Vector3(0f, RoomSyncHeadIconHeight, 0f), out position);
+        }
+
+        /// <summary>Top centre of the text of this player's visible name tag, in game UI coordinates.</summary>
+        private unsafe bool TryGetNameTagTop(nint playerAddress, out Vector2 top)
+        {
+            top = default;
+            var framework = FFXIVClientStructs.FFXIV.Client.System.Framework.Framework.Instance();
+            var uiModule = framework == null ? null : framework->GetUIModule();
+            var ui3d = uiModule == null ? null : uiModule->GetUI3DModule();
+            var addon = (FFXIVClientStructs.FFXIV.Client.UI.AddonNamePlate*)_gameGui.GetAddonByName("NamePlate", 1).Address;
+            if (ui3d == null || addon == null || !addon->IsVisible || addon->NamePlateObjectArray == null) return false;
+
+            var infos = ui3d->NamePlateObjectInfoPointers;
+            for (int i = 0; i < ui3d->NamePlateObjectInfoCount && i < infos.Length; i++)
+            {
+                var info = infos[i].Value;
+                if (info == null || (nint)info->GameObject != playerAddress) continue;
+
+                int index = info->NamePlateIndex;
+                if (index >= FFXIVClientStructs.FFXIV.Client.UI.AddonNamePlate.NumNamePlateObjects) return false;
+                var plate = addon->NamePlateObjectArray + index;
+                var root = plate->RootComponentNode;
+                var name = plate->NameContainer;
+                if (root == null || name == null || !root->AtkResNode.IsVisible() || !name->IsVisible()) return false;
+
+                // The node scales around its origin. The text sits at the bottom of its container, so tags
+                // with more lines (title, company) reach further up.
+                var node = root->AtkResNode;
+                float x = node.X + node.OriginX * (1f - node.ScaleX) + (name->X + name->Width / 2f) * node.ScaleX;
+                float y = node.Y + node.OriginY * (1f - node.ScaleY) + (name->Y + name->Height - plate->TextH) * node.ScaleY;
+                top = new Vector2(x, y);
+                return true;
+            }
+            return false;
         }
 
         private static void DrawRoomStatusIcon(ImDrawListPtr drawList, Vector2 c, string status)
