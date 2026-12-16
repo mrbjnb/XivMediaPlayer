@@ -804,6 +804,17 @@ namespace MediaPlayerCore.YtDlp
                 || errorText.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// YouTube's bot check. Two short parts, because the apostrophe in the full sentence arrives broken;
+        /// "Sign in to confirm" alone is also used for age-restricted videos.
+        /// </summary>
+        public static bool IsBotCheckError(string? errorText)
+        {
+            if (string.IsNullOrEmpty(errorText)) return false;
+            return errorText.Contains("Sign in to confirm", StringComparison.OrdinalIgnoreCase)
+                && errorText.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool IsDrmProtectedError(string? errorText)
         {
             if (string.IsNullOrEmpty(errorText)) return false;
@@ -929,8 +940,9 @@ namespace MediaPlayerCore.YtDlp
         /// One yt-dlp run that returns the metadata and the stream links together, instead of the
         /// separate live probe, metadata, link and header runs. Returns null on an error or when
         /// there are no links; the caller then uses the older multi-run path. Sets LastResolvedHttpHeaders.
+        /// onBotCheck is called, before null is returned, when the error is YouTube's bot check.
         /// </summary>
-        public async Task<(YtDlpMetadata Metadata, string[] StreamUrls)?> ResolveOnceAsync(string url)
+        public async Task<(YtDlpMetadata Metadata, string[] StreamUrls)?> ResolveOnceAsync(string url, Action? onBotCheck = null)
         {
             if (!IsAvailable())
             {
@@ -992,7 +1004,8 @@ namespace MediaPlayerCore.YtDlp
             }
             catch (Exception e)
             {
-                // The older path runs next and reports a real failure itself.
+                if (IsBotCheckError(e.Message)) onBotCheck?.Invoke();
+                // Otherwise the older path runs next and reports a real failure itself.
                 System.Diagnostics.Debug.WriteLine($"[yt-dlp] Single-run resolve failed: {e.Message}");
                 return null;
             }

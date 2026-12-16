@@ -2365,8 +2365,33 @@ namespace XivMediaPlayer
                     bool resolvedOnce = false;
                     if (!_config.EnableSabrProxy)
                     {
-                        var once = await _ytDlpManager.ResolveOnceAsync(url).ConfigureAwait(false);
+                        bool botCheck = false;
+                        var once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true).ConfigureAwait(false);
                         if (resolutionId != _currentResolutionId) return;
+                        if (once == null && botCheck)
+                        {
+                            // More requests right away would make it worse: no older path, one more try after 10 s.
+                            EnqueueFrameworkAction(() => PrintChat("[Media Player] YouTube asked for a bot check, trying again..."));
+                            for (int i = 0; i < 20; i++)
+                            {
+                                await Task.Delay(500).ConfigureAwait(false);
+                                if (resolutionId != _currentResolutionId || _disposed) return;
+                            }
+                            botCheck = false;
+                            once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true).ConfigureAwait(false);
+                            if (resolutionId != _currentResolutionId || _disposed) return;
+                            if (once == null && botCheck)
+                            {
+                                _pluginLog.Warning("[yt-dlp] Blocked by YouTube's bot check.");
+                                EnqueueFrameworkAction(() =>
+                                {
+                                    if (_disposed || resolutionId != _currentResolutionId) return;
+                                    PrintErrorChat("[Media Player] YouTube blocked this connection for now (bot check). Try again later.");
+                                    GiveUpOnRoomLoad(); // the room must not wait for us
+                                });
+                                return;
+                            }
+                        }
                         if (once == null)
                         {
                             _pluginLog.Info("[yt-dlp] Single run gave no links; using the old path.");
