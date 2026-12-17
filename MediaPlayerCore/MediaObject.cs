@@ -411,6 +411,7 @@ namespace MediaPlayerCore {
 
       try
       {
+        SeekLog("resume seek (SABR)", Interlocked.Read(ref _lastKnownTimeMs), seekMs, "sent");
         _vlcPlayer.Time = seekMs;
         _bufferedWaveProvider?.ClearBuffer();
         if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Paused
@@ -457,7 +458,12 @@ namespace MediaPlayerCore {
           return 0;
         }
       }
-      set {
+      set => SeekTo(value, "other");
+    }
+
+    /// <summary>Seeks to a time. The reason and the result go to the sync log.</summary>
+    public void SeekTo(long value, string reason) {
+        long fromMs = Interlocked.Read(ref _lastKnownTimeMs);
         // The clamp is for a growing YouTube SABR file.  Applying it to every
         // MediaObject makes unrelated sources inherit SABR's temporary buffer
         // frontier (and can turn a normal sync seek into a zero-time seek).
@@ -468,6 +474,7 @@ namespace MediaPlayerCore {
 
         if (_vlcPlayer != null && IsVlcBusy) {
           MediaDiagnostics.Event($"#{_diagId} seek to {value} ms skipped: VLC busy stopping/switching");
+          SeekLog(reason, fromMs, value, "skipped (VLC busy)");
           return;
         }
         if (_vlcPlayer != null) {
@@ -476,15 +483,18 @@ namespace MediaPlayerCore {
             {
               if (!_isLiveStream && YtDlpManager.IsSabrLocalFile(_soundPath))
               {
+                SeekLog(reason, fromMs, value, "video loaded again (SABR file)");
                 ChangeVideoStream(_soundPath, _width, (int)value);
                 return;
               }
 
+              SeekLog(reason, fromMs, value, "skipped (cannot seek)");
               return; // Cannot seek live/non-seekable streams
             }
           } catch {}
 
           if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Ended || _vlcPlayer.State == LibVLCSharp.Shared.VLCState.Stopped) {
+            SeekLog(reason, fromMs, value, "video loaded again");
             ChangeVideoStream(_soundPath, _width, (int)value);
           } else {
             Interlocked.Exchange(ref _seekTargetMs, value);
@@ -494,12 +504,21 @@ namespace MediaPlayerCore {
             // A seek always buffers again: count it from here, before VLC's first event arrives.
             Interlocked.Exchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64));
             MarkAlive();
+            SeekLog(reason, fromMs, value, "sent");
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
           }
         }
-      }
     }
+
+    private void SeekLog(string reason, long fromMs, long to, string result) {
+      string state;
+      try { state = _vlcPlayer == null ? "none" : IsVlcBusy ? "busy" : _vlcPlayer.State.ToString(); } catch { state = "unknown"; }
+      SyncLogLine($"[Seek] {reason}: from {fromMs} ms to {to} ms, VLC {state}, {result}.");
+    }
+
+    /// <summary>Milliseconds since VLC's last time event.</summary>
+    public long TimeEventAgeMs => Environment.TickCount64 - Interlocked.Read(ref _lastTimeEventTick);
 
     public long Length {
       get {
@@ -562,6 +581,7 @@ namespace MediaPlayerCore {
         }
 
         if (state == LibVLCSharp.Shared.VLCState.Paused) {
+          SyncLogLine("[Play] EnsurePlaying: a paused video is started again.");
           _vlcPlayer.SetPause(false);
           state = _vlcPlayer.State;
           return state == LibVLCSharp.Shared.VLCState.Playing
@@ -572,6 +592,7 @@ namespace MediaPlayerCore {
         if (state == LibVLCSharp.Shared.VLCState.Stopped
             || state == LibVLCSharp.Shared.VLCState.Ended
             || state == LibVLCSharp.Shared.VLCState.Error) {
+          SyncLogLine($"[Play] EnsurePlaying: a video in state {state} is started again.");
           ClearEndClaim(); // an ended video that starts again can end once more
           bool playResult = _vlcPlayer.Play();
           state = _vlcPlayer.State;
@@ -853,6 +874,7 @@ namespace MediaPlayerCore {
                         Task.Run(async () => {
                           await Task.Delay(2000); // Bypass plugin load lag spike
                               if (_vlcPlayer != null) {
+                                  SeekLog("start seek", Interlocked.Read(ref _lastKnownTimeMs), exactSeekMs, "sent");
                                   _vlcPlayer.Time = exactSeekMs;
                                   _bufferedWaveProvider?.ClearBuffer();
                               }
@@ -990,6 +1012,7 @@ namespace MediaPlayerCore {
                       Task.Run(async () => {
                           await Task.Delay(2000); // Bypass plugin load lag spike
                             if (_vlcPlayer != null && !_disposed) {
+                                SeekLog("start seek", Interlocked.Read(ref _lastKnownTimeMs), exactSeekMs, "sent");
                                 _vlcPlayer.Time = exactSeekMs;
                                 _bufferedWaveProvider?.ClearBuffer();
                             }

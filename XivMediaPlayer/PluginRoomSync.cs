@@ -256,6 +256,7 @@ namespace XivMediaPlayer
                 UpdateRoomSettle();
                 UpdateRoomScheduledStart();
                 UpdateRoomJumpWait();
+                UpdateRoomStartLog();
                 UpdateRoomDiffLog();
                 UpdateRoomRepeatedHold();
                 UpdateRoomHostTick();
@@ -265,6 +266,49 @@ namespace XivMediaPlayer
                 _pluginLog.Error(ex, "[RoomSync] Update failed.");
             }
             RefreshRoomHold();
+        }
+
+        // ---------- the host's first 5 s after a start, in the sync log (only reads values) ----------
+
+        private const long RoomStartLogEveryMs = 250;
+        private const long RoomStartLogForMs = 5000;
+        private MediaPlayerCore.MediaObject? _roomStartLogStream;
+        private int _roomStartLogLoadId;
+        private long _roomStartLogBeginTick;
+        private long _roomStartLogNextTick;
+
+        private void BeginRoomStartLog(MediaPlayerCore.MediaObject stream, int loadId)
+        {
+            if (!Diagnostics.SyncDebug.Enabled) return;
+            _roomStartLogStream = stream;
+            _roomStartLogLoadId = loadId;
+            _roomStartLogBeginTick = Environment.TickCount64;
+            _roomStartLogNextTick = _roomStartLogBeginTick;
+        }
+
+        private void UpdateRoomStartLog()
+        {
+            var stream = _roomStartLogStream;
+            if (stream == null) return;
+            long now = Environment.TickCount64;
+            long since = now - _roomStartLogBeginTick;
+            var state = _roomState;
+            string? stopReason = null;
+            if (!ReferenceEquals(stream, _mediaManager?.ActiveStream)) stopReason = "another stream";
+            else if (state == null || state.LoadId != _roomStartLogLoadId) stopReason = "another load";
+            else if (_isIntentionallyPaused || state.Phase != "playing" || stream.VlcState == LibVLCSharp.Shared.VLCState.Paused) stopReason = "paused";
+            if (stopReason != null)
+            {
+                Diagnostics.SyncDebug.Log($"Start +{since} ms: log ended early ({stopReason}).");
+                _roomStartLogStream = null;
+                return;
+            }
+            if (now < _roomStartLogNextTick) return;
+            _roomStartLogNextTick += RoomStartLogEveryMs;
+            if (_roomStartLogNextTick < now) _roomStartLogNextTick = now + RoomStartLogEveryMs;
+            Diagnostics.SyncDebug.Log($"Start +{since} ms: VLC {stream.VlcState}, position {stream.Time} ms, "
+                + $"last time event {stream.TimeEventAgeMs} ms ago, buffering {stream.IsBuffering}.");
+            if (since >= RoomStartLogForMs) _roomStartLogStream = null;
         }
 
         private void RefreshRoomHold()
@@ -806,7 +850,7 @@ namespace XivMediaPlayer
             }
             if (CanTimecodeSync() && Math.Abs(activeStream.Time - positionMs) > RoomSyncJumpThresholdMs)
             {
-                SeekToMs(positionMs, syncToServer: false, userInitiated: false);
+                SeekToMs(positionMs, "hold for the room", syncToServer: false, userInitiated: false);
             }
             RefreshRoomHold();
         }
@@ -863,7 +907,7 @@ namespace XivMediaPlayer
             _roomHoldLastAttempt = DateTime.UtcNow;
             Diagnostics.SyncDebug.Log($"Hold again: VLC {vlcState}, position {activeStream.Time} ms, room {state.PositionMs} ms, "
                 + $"CanPause True, busy {activeStream.IsVlcBusy}, seek once to the room's position.");
-            SeekToMs(state.PositionMs, syncToServer: false, userInitiated: false);
+            SeekToMs(state.PositionMs, "hold again", syncToServer: false, userInitiated: false);
         }
 
         /// <param name="justLoaded">Our video just finished loading: align it, also when we are the host.</param>
@@ -884,19 +928,23 @@ namespace XivMediaPlayer
                 _roomStartPending = true;
                 return;
             }
+            bool startWasPending = _roomStartPending;
             _roomStartPending = false;
             // Before the resume: a newer host update must not end a jump's wait early (UpdateRoomJumpWait does).
             if (_roomJumpTargetMs != null) return;
 
+            bool resumed = false;
             if (activeStream.PlaybackState != NAudio.Wave.PlaybackState.Playing)
             {
                 // Only start again what the room paused; a friend's own pause stays until they press Play.
                 if (!_roomPausedByRoom || _isIntentionallyPaused) return;
                 activeStream.Resume();
                 _roomPausedByRoom = false;
+                resumed = true;
                 Diagnostics.SyncDebug.Log($"Start: resumed, VLC {activeStream.VlcState}, position {activeStream.Time} ms, room {state.PositionMs} ms.");
             }
 
+            if (IsRoomHost && (resumed || startWasPending)) BeginRoomStartLog(activeStream, state.LoadId);
             if (IsRoomHost && !justLoaded) return; // the host is the reference
 
             if (_roomOwnSeekMs != null)
@@ -956,7 +1004,7 @@ namespace XivMediaPlayer
             _roomLastJumpAt = DateTime.UtcNow;
             _roomJumpUnjudged = true;
             Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms → host {expected} ms (off by {local - expected} ms, direct, clock rtt {_roomSync?.LastRoundTripMs} ms).");
-            SeekToMs(expected, syncToServer: false, userInitiated: false);
+            SeekToMs(expected, "room jump direct", syncToServer: false, userInitiated: false);
         }
 
         /// <summary>Starts the wait (_roomJumpTargetMs set), jumps directly, or does nothing (near the end, VLC busy).</summary>
@@ -1000,7 +1048,7 @@ namespace XivMediaPlayer
                 + (waitOnly ? "waiting for the room" : $"to {target} ms, lead {lead} ms")
                 + $", last buffering {buffering} ms, clock rtt {_roomSync?.LastRoundTripMs} ms.");
             stream.Pause();
-            if (!waitOnly) SeekToMs(target, syncToServer: false, userInitiated: false);
+            if (!waitOnly) SeekToMs(target, "room jump ahead", syncToServer: false, userInitiated: false);
         }
 
         private void UpdateRoomJumpWait()

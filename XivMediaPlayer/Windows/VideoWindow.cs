@@ -295,7 +295,7 @@ namespace XivMediaPlayer.Windows {
 
               if (ImGui.IsItemDeactivated() && _isDraggingSeek) {
                   _isDraggingSeek = false;
-                  _plugin.SeekToMs((long)(_seekDragProgress * durationMs));
+                  _plugin.SeekToMs((long)(_seekDragProgress * durationMs), "seek bar (window)");
               }
             } else {
               ImGui.Dummy(new Vector2(barW, ImGui.GetFrameHeight()));

@@ -5333,7 +5333,7 @@ namespace XivMediaPlayer
                                     long durationMs = GetPlaybackDurationMs();
                                     if (durationMs > 0)
                                     {
-                                        SeekToMs((long)(seekProgress * durationMs));
+                                        SeekToMs((long)(seekProgress * durationMs), "seek bar (TV)");
                                     }
                                 }
                             }
@@ -6401,7 +6401,7 @@ namespace XivMediaPlayer
             if (!CanControlCurrentTvPlayback()) return;
             if (BlocksYouTubeUserSeek()) return;
 
-            SeekToMs(activeStream.Time + (seconds * 1000L));
+            SeekToMs(activeStream.Time + (seconds * 1000L), "skip button");
         }
 
         /// <summary>
@@ -6470,7 +6470,7 @@ namespace XivMediaPlayer
         /// <summary>
         /// Seeks to the given time, clamped to the buffered portion for in-progress SABR downloads.
         /// </summary>
-        public void SeekToMs(long targetMs, bool syncToServer = true, bool userInitiated = true)
+        public void SeekToMs(long targetMs, string reason, bool syncToServer = true, bool userInitiated = true)
         {
             var activeStream = _mediaManager?.ActiveStream;
             if (activeStream == null)
@@ -6496,7 +6496,7 @@ namespace XivMediaPlayer
             }
 
             long clamped = ClampSeekTimeMs(targetMs);
-            activeStream.Time = clamped;
+            activeStream.SeekTo(clamped, reason);
 
             if (room != null)
             {
