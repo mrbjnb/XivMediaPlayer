@@ -18,8 +18,10 @@
   - Waiting or paused room: hold the video paused (`HoldForRoom`, flag `_roomHoldsPlayback`). `HoldForRoom` returns at once if the video cannot pause, and `Pause()` does nothing while VLC is busy; nothing retries it.
   - `UpdateRoomSettle` gives a loaded video 3 s to confirm it is paused before reporting loaded.
   - Playing room: start at the scheduled time. A friend more than 1 s off (`RoomSyncJumpThresholdMs`) jumps a little ahead, buffers paused and starts when the room gets there (`StartRoomJump`, `UpdateRoomJumpWait`).
+  - A friend more than 1 s off jumps; after a real skip back of the host a friend only pauses when under 3 s ahead (`RoomSyncSkipBackWaitOnlyMs`), otherwise jumps back. A host skip is also followed in the last 15 s.
   - Loop: only the host's moves the room (a new load of the same link); a friend loads it anew.
   - Host: sends a tick every 2 s while playing (`UpdateRoomHostTick`) and sees status icons over nearby players' heads (matched by player hash).
+- End of a video: VLC's end event, or the safety net (`UpdateEndWatch`, every player) when VLC hangs: same time repeating for what is left + 3 s, or no sign of life for 30 s in the last 15 s. Raw `VlcState` Playing only; one claim per `MediaObject` (`TryClaimEnd`) so it ends once.
 - Only user actions reach the room; a private (local-only) video does not control it.
 
 ## Lasting decisions (date, decision, reason)
@@ -32,6 +34,8 @@
 | 2026-12-15 | Correct a friend on the first check over 1 s off, check on every 2 s update | User's choice |
 | 2026-12-16 | One jump ahead, buffer paused, start with the room (replaces the jump to the host's exact time) | The video buffered after each jump and was behind again |
 | 2026-12-16 | No cookies or accounts | Nobody's account may be put at risk |
+| 2026-12-18 | A friend more than 3 s ahead jumps back when the host skips back | User's decision; the 10 s pause-only limit stays otherwise |
+| 2026-12-18 | No sign of life from VLC for 30 s in the last 15 s of a video counts as ended | User's decision; VLC's end event can be missing |
 | 2026-12-15 | No automatic speed change while playing | User: speed fixing would ruin the video |
 | 2026-12-15 | Only user actions reach the room; a private video does not control it | Review finding |
 | 2026-12-15 | One yt-dlp run per link (`ResolveOnceAsync`) | Four runs froze the game four times under Wine |

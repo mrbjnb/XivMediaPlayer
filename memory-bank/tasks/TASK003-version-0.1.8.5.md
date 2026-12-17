@@ -2,13 +2,13 @@
 
 **Status:** In Progress  
 **Added:** 2026-12-16  
-**Updated:** 2026-12-16
+**Updated:** 2026-12-18
 
 ## For the human
 - Goal: no account at risk; finished videos do not play again; one good jump for a friend who is behind.
-- Works: six commits are written locally (not compiled, not pushed).
-- Blocked: not pushed yet; then the GitHub build, a review of the review fix and the in-game test.
-- Next decision: push, later the tag `testing_0.1.8.5`.
+- Works: six commits pushed; the dev build had 0 errors and 413 warnings; tested once in the game (see the log below).
+- Open: the follow-up fixes are in TASK004 (0.1.8.6).
+- Next decision: the tag `testing_0.1.8.5` is not needed if 0.1.8.6 replaces it.
 
 ## Original Request (summarised)
 Three players tested 0.1.8.4. Waiting for links, pausing and the loading icon work. Finished videos played again, a friend who was behind kept jumping, one player got YouTube's bot check, and a code check showed that login cookies could be sent to other websites (seen in code, not checked on the network). The user decided each item on 2026-12-16.
@@ -77,3 +77,5 @@ Release: baseline 0 errors, 413 warnings (0.1.8.4 dev build). Ask before the pus
 - Built the five commits locally. Nothing compiled or pushed. Implemented only; code review and in-game test are not done.
 - Not known: why one player feels 1-2 s off from the start (the new difference lines in the sync log should show it).
 - Code review round 1 found one problem (a host skip near the end was not followed); fixed in a sixth commit. Not compiled or reviewed again.
+### 2026-12-18
+- Tested by the user's group. A finished video got stuck on the host's screen (no end event in the host's logs), and the host's video jumped back a little at the start. Follow-up: TASK004. Test table rows not ticked yet one by one.

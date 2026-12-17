@@ -2,6 +2,12 @@
 
 Write the changes under `## <version>` before tagging a release. The release uses that part as its text.
 
+## 0.1.8.6
+- Fixed: a finished video no longer gets stuck. If VLC does not report the end, the plugin notices it itself, so Loop, the queue and the room's stop work
+- Fixed: a friend whose room video was left to finish after the room stopped no longer restarts it with Loop
+- Changed: when the host skips back, friends who are more than 3 s ahead jump back too
+- Changed: the sync debug log shows every seek with its reason, how each video's end was noticed, and the host's first 5 s after a start
+
 ## 0.1.8.5
 - Removed: the plugin no longer reads, saves or sends cookies, and it ignores your own yt-dlp config file
 - Fixed: finished videos playing again

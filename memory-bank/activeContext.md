@@ -1,15 +1,18 @@
 # Active Context
 
 ## For the human
-- Working on: 0.1.8.5 (TASK003). Six commits are written locally; nothing compiled or pushed.
+- Working on: 0.1.8.6 (TASK004) on top of 0.1.8.5 (TASK003, pushed, dev build 0 errors and 413 warnings, tested once in the game). Four commits for 0.1.8.6 are written locally; nothing compiled, pushed or tested.
 - Works now: testing release 0.1.8.4 (links load, pausing and the loading icon work).
 - Blocked / waiting on: the push of `test/room-sync` (it starts the dev build on GitHub).
-- Next decision you need to make: push, then after the build and a review of the review fix, the tag `testing_0.1.8.5`.
+- Next decision you need to make: push, then after the build and a code review, the tag `testing_0.1.8.6`.
 
 ## Current focus
+0.1.8.6 on the same branch: a safety net that notices a finished video when VLC never reports its end (Loop, queue and the room's stop then work), friends jump back when the host skips back, and a fuller sync log (every seek with its reason, the host's first 5 s after a start). `CHANGELOG.md` has the `0.1.8.6` section.
+
 0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name, and after the code review a friend follows a host skip near the end. `CHANGELOG.md` has the `0.1.8.5` section.
 
 ## Open tasks
+- TASK004 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK004-version-0.1.8.6.md)
 - TASK003 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK003-version-0.1.8.5.md)
 - TASK002 — in progress — released; only the check mark icon is not confirmed — [record](tasks/TASK002-version-0.1.8.4.md)
 
@@ -19,12 +22,14 @@
 
 ## Next steps
 1. Ask before the push; the GitHub build must show 0 errors and at most 413 warnings.
-2. Review of the review fix, then ask before the tag `testing_0.1.8.5`.
+2. Code review, then ask before the tag `testing_0.1.8.6`.
 3. In-game test (table in the TASK003 record; everyone ticks "Sync debug log" and exports it after).
 4. Tick finished items in `Note.txt` (main folder) only after the in-game test.
 
 ## Decisions to preserve
 - Build only on GitHub; ask before any push and any tag.
+- The end of a video is noticed by the safety net too (VLC's end event can be missing); only one of them ends a video.
+- A friend jumps back after a real host skip back when more than 3 s ahead.
 - No automatic speed change; on the first check over 1 s off, one jump ahead, buffer paused, start with the room.
 - No cookies or accounts, ever.
 - Only user actions reach the room.
