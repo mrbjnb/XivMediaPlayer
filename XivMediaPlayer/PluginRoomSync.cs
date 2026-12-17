@@ -38,6 +38,8 @@ namespace XivMediaPlayer
         private static readonly TimeSpan RoomSyncJumpBackOff = TimeSpan.FromSeconds(30);
         /// <summary>Ahead by no more than this: only pause until the room gets there.</summary>
         private const long RoomSyncWaitOnlyMs = 10000;
+        /// <summary>After a real skip back of the host, a friend further ahead than this jumps back too.</summary>
+        private const long RoomSyncSkipBackWaitOnlyMs = 3000;
         /// <summary>No jump to a place this close to the end.</summary>
         private const long RoomSyncNoJumpBeforeEndMs = 15000;
         private static readonly TimeSpan RoomSyncJumpWaitLimit = TimeSpan.FromSeconds(15);
@@ -961,6 +963,8 @@ namespace XivMediaPlayer
             bool hostSkipped = _roomLastTimelineMs is { } last && Math.Abs(timeline - last) > RoomSyncSeekDetectMs;
             // A host video that stands still also looks like a skip: the timeline only falls, the position does not go back.
             bool followSkip = hostSkipped && (timeline > _roomLastTimelineMs || state.PositionMs < _roomLastPositionMs);
+            // The host's own position went back (a host video that only buffers does not go back).
+            bool hostWentBack = hostSkipped && state.PositionMs < _roomLastPositionMs - RoomSyncSeekDetectMs;
             _roomLastTimelineMs = timeline;
             _roomLastPositionMs = state.PositionMs;
             bool atOnce = justLoaded || hostSkipped;
@@ -994,7 +998,7 @@ namespace XivMediaPlayer
                 JumpDirectly(activeStream, local, expected);
                 return;
             }
-            StartRoomJump(state, activeStream, local, expected, followSkip);
+            StartRoomJump(state, activeStream, local, expected, followSkip, hostWentBack);
         }
 
         // ---------- one jump: ahead of the room, buffer paused, start when the room gets there ----------
@@ -1009,7 +1013,8 @@ namespace XivMediaPlayer
 
         /// <summary>Starts the wait (_roomJumpTargetMs set), jumps directly, or does nothing (near the end, VLC busy).</summary>
         /// <param name="followSkip">The host skipped: follow it also into the last seconds.</param>
-        private void StartRoomJump(RoomSyncMessage state, MediaPlayerCore.MediaObject stream, long local, long expected, bool followSkip)
+        /// <param name="hostWentBack">The host skipped back: a friend only pauses when less than 3 s ahead, otherwise jumps back too.</param>
+        private void StartRoomJump(RoomSyncMessage state, MediaPlayerCore.MediaObject stream, long local, long expected, bool followSkip, bool hostWentBack)
         {
             // VLC 3.0 stops a source that cannot pause.
             if (!stream.CanPause)
@@ -1020,7 +1025,7 @@ namespace XivMediaPlayer
 
             long buffering = stream.LastBufferingMs;
             long lead = buffering > 0 ? Math.Clamp(buffering + 500, 2000, 8000) : 3000;
-            bool waitOnly = local > expected && local - expected <= RoomSyncWaitOnlyMs;
+            bool waitOnly = local > expected && local - expected <= (hostWentBack ? RoomSyncSkipBackWaitOnlyMs : RoomSyncWaitOnlyMs);
             long target = waitOnly ? local : ClampSeekTimeMs(expected + lead);
 
             double duration = state.DurationMs ?? _currentMediaDurationMs ?? stream.Length;
@@ -1046,7 +1051,7 @@ namespace XivMediaPlayer
 
             Diagnostics.SyncDebug.Log($"[RoomSync] Jump: local {local} ms, host {expected} ms (off by {local - expected} ms), "
                 + (waitOnly ? "waiting for the room" : $"to {target} ms, lead {lead} ms")
-                + $", last buffering {buffering} ms, clock rtt {_roomSync?.LastRoundTripMs} ms.");
+                + $", last buffering {buffering} ms, clock rtt {_roomSync?.LastRoundTripMs} ms{(hostWentBack ? ", the host skipped back" : "")}.");
             stream.Pause();
             if (!waitOnly) SeekToMs(target, "room jump ahead", syncToServer: false, userInitiated: false);
         }
@@ -1088,14 +1093,16 @@ namespace XivMediaPlayer
                 _roomJumpTargetMs = null;
                 _roomJumpMisses = 0;
                 _roomJumpUnjudged = false;
+                bool hostWentBack = state.PositionMs < _roomLastPositionMs - RoomSyncSeekDetectMs; // before it is overwritten
                 _roomLastTimelineMs = timeline;
                 _roomLastPositionMs = state.PositionMs;
                 // true also when the host's video only buffers after its skip: ending the wait would play on ahead.
-                if (Math.Abs(target - expected) > RoomSyncJumpThresholdMs) StartRoomJump(state, stream, target, expected, followSkip: true);
+                if (Math.Abs(target - expected) > RoomSyncJumpThresholdMs) StartRoomJump(state, stream, target, expected, followSkip: true, hostWentBack: hostWentBack);
                 if (_roomJumpTargetMs == null) PlayAfterRoomJump(stream, "no new jump needed or possible");
                 return;
             }
 
+            _roomLastPositionMs = state.PositionMs; // else it is too old to tell a later skip back
             bool ready = !stream.IsBuffering && expected >= target;
             if (!ready && DateTime.UtcNow - _roomJumpSince < RoomSyncJumpWaitLimit) return;
             PlayAfterRoomJump(stream, ready ? "ready" : "waited long enough");
