@@ -629,7 +629,10 @@ namespace XivMediaPlayer
             if (!loadingIt && activeStream != null && activeStream.PlaybackState == NAudio.Wave.PlaybackState.Playing
                 && duration > 0 && duration - activeStream.Time <= RoomSyncFinishMs)
             {
-                return; // nearly over: let it finish
+                // Nearly over: let it finish. The room is idle, so its end must not load, loop or share anything.
+                _roomStopFinishGeneration = Volatile.Read(ref _mediaLoadGeneration);
+                EndLog("Room stopped with almost nothing left: this video finishes on its own.");
+                return;
             }
 
             CancelPendingMediaLoad();
@@ -1384,6 +1387,11 @@ namespace XivMediaPlayer
             BeginRoomPendingLoad(state.LoadId);
         }
 
+        private static void EndLog(string text) => Diagnostics.SyncDebug.Log("[End] " + text);
+
+        /// <summary>The video that was left to finish when the room stopped (-1 = none).</summary>
+        private int _roomStopFinishGeneration = -1;
+
         /// <summary>A video reached its end. The host moves on; a friend's early end changes nothing for others.</summary>
         private void HandleVideoEnded(string source, int generation, int roomLoadId)
         {
@@ -1391,11 +1399,24 @@ namespace XivMediaPlayer
             // A newer video has started or is loading since the event fired: this end belongs to the old one.
             if (generation != Volatile.Read(ref _mediaLoadGeneration) || roomLoadId != (state?.LoadId ?? 0) || _isResolvingMedia)
             {
+                EndLog($"Ignored: the end belongs to an older video (source {source}, loading {_isResolvingMedia}).");
                 if (roomLoadId != 0) SkipRoomLoad(roomLoadId, RoomSkipReason.Replaced);
                 return;
             }
 
-            if (TryContinueAfterEarlyEnd(source)) return;
+            if (generation == _roomStopFinishGeneration)
+            {
+                _roomStopFinishGeneration = -1;
+                EndLog("Followed by: nothing, the room had stopped. The video is closed.");
+                ResetStreamValues();
+                return;
+            }
+
+            if (TryContinueAfterEarlyEnd(source))
+            {
+                EndLog("Followed by: continued after an early end.");
+                return;
+            }
 
             bool connected = _roomSync != null && _roomSync.IsConnected && state != null && state.Phase != "idle";
             bool roomVideo = connected && IsRoomLink(state!, _lastStreamURL);
@@ -1416,6 +1437,7 @@ namespace XivMediaPlayer
                 SkipRoomLoad(state!.LoadId, RoomSkipReason.Ended, ExpectedRoomPosition(state));
                 if (!IsRoomHost)
                 {
+                    EndLog("Followed by: friend waits for the host.");
                     ResetStreamValues(); // only here: the host decides what the room plays next
                     return;
                 }
@@ -1427,6 +1449,7 @@ namespace XivMediaPlayer
                 && !string.IsNullOrEmpty(_lastStreamURL))
             {
                 if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
+                EndLog($"Followed by: Loop, the same video again (shared {share}).");
                 PlayRouted(_lastStreamURL, CurrentAudioSource, shareToRoom: share, fromStart: true);
                 return;
             }
@@ -1435,14 +1458,100 @@ namespace XivMediaPlayer
             {
                 // Connected, the next one is our own video and the room must not load over it.
                 if (!share && connected) SkipRoomLoad(state!.LoadId, RoomSkipReason.Replaced);
+                EndLog($"Followed by: the next video in the queue (shared {share}).");
                 PlayNext(share);
                 return;
             }
 
+            EndLog(roomVideo ? "Followed by: the room stops." : "Followed by: the video is closed (nothing else queued).");
             if (roomVideo) SendRoomControl("stop");
             else NoteOnlyOwnVideoStopped(_lastStreamURL);
             ResetStreamValues();
             SaveMediaStateForCurrentLocation(logSave: false);
+        }
+
+        // ---------- safety net: a finished video that VLC never reports ----------
+
+        private const long EndWatchStillLogMs = 2000;
+        private const long EndWatchLogWindowMs = 30000;
+        private const long EndWatchSteadyExtraMs = 3000;
+        private const long EndWatchSilentMs = 30000;
+        private const long EndWatchMaxGapMs = 2000;
+        private MediaPlayerCore.MediaObject? _endWatchStream;
+        /// <summary>When the conditions began to hold without a break (TickCount64, 0 = they do not hold).</summary>
+        private long _endWatchSinceTick;
+        private long _endWatchLastCheckTick;
+        private bool _endWatchStillLogged;
+
+        /// <summary>
+        /// Every player, with or without a room. VLC reports the end only after its output has emptied and can hang
+        /// there. Rule A: its time repeats unchanged for what is left + 3 s. Rule B: no time and no buffering event
+        /// for 30 s. Both only count while the video really plays, so a pause, a wait or a load never triggers them.
+        /// </summary>
+        private void UpdateEndWatch()
+        {
+            try
+            {
+                long now = Environment.TickCount64;
+                long sinceLastCheck = now - _endWatchLastCheckTick;
+                _endWatchLastCheckTick = now;
+                var stream = _mediaManager?.ActiveStream;
+                if (!ReferenceEquals(stream, _endWatchStream))
+                {
+                    _endWatchStream = stream;
+                    _endWatchStillLogged = false;
+                    _endWatchSinceTick = 0;
+                }
+                if (stream == null || sinceLastCheck > EndWatchMaxGapMs || !EndWatchMayRun(stream))
+                {
+                    _endWatchSinceTick = 0;
+                    _endWatchStillLogged = false;
+                    return;
+                }
+                if (_endWatchSinceTick == 0) _endWatchSinceTick = now;
+                long eligibleMs = now - _endWatchSinceTick; // the clocks start again from here
+
+                long length = GetPlaybackDurationMs();
+                long position = stream.LastKnownTimeMs;
+                if (length <= 0) return;
+                long left = length - position;
+                if (left > EndWatchLogWindowMs)
+                {
+                    _endWatchStillLogged = false;
+                    return;
+                }
+
+                long standing = Math.Min(stream.StandingStillMs, eligibleMs);
+                if (standing < EndWatchStillLogMs) _endWatchStillLogged = false;
+                else if (!_endWatchStillLogged)
+                {
+                    _endWatchStillLogged = true;
+                    EndLog($"VLC time stands still: position {position} ms of {length} ms, state {stream.VlcState}, buffering {stream.IsBuffering}, "
+                        + $"still for {standing} ms, no sign of life for {Math.Min(stream.SilentMs, eligibleMs)} ms.");
+                }
+
+                if (left > EarlyEndToleranceMs) return;
+                long steady = Math.Min(stream.SteadyStillMs, eligibleMs);
+                long silent = Math.Min(stream.SilentMs, eligibleMs);
+                if (steady >= Math.Max(0, left) + EndWatchSteadyExtraMs) stream.ReportMissedEnd("A");
+                else if (silent >= EndWatchSilentMs) stream.ReportMissedEnd("B");
+            }
+            catch (Exception ex)
+            {
+                _pluginLog.Warning(ex, "[Media Player] End check failed.");
+            }
+        }
+
+        /// <summary>Everything that must hold for the safety net to look at all. Raw VlcState: VLC 3.0.18 stays Playing while it buffers.</summary>
+        private bool EndWatchMayRun(MediaPlayerCore.MediaObject stream)
+        {
+            if (_lastStreamIsLive || _mediaManager?.IsFFmpegPlaying == true || stream.EndClaimed) return false;
+            if (stream.IsVlcBusy || stream.VlcState != LibVLCSharp.Shared.VLCState.Playing) return false;
+            if (stream.IsPendingResumeSeek || stream.IsStartSeekPending) return false;
+            if (_isResolvingMedia || _roomPendingLoadId != 0) return false;
+            if (_isIntentionallyPaused || _roomHoldsPlayback || _roomStartPending || _roomJumpTargetMs != null) return false;
+            if (YtDlpManager.IsSabrLocalFile(stream.SoundPath) && _ytDlpManager?.IsSabrDownloadActiveForPath(stream.SoundPath) == true) return false;
+            return stream.PlayedMs > 0;
         }
 
         /// <summary>VLC's last time is often 5-9 s short of the real end, although the video played to the end.</summary>

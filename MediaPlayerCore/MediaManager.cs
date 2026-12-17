@@ -65,6 +65,9 @@ namespace MediaPlayerCore {
     /// <summary>Returns true while the watch-together room holds the video paused.</summary>
     public Func<bool>? ShouldStayPaused { get; set; }
 
+    /// <summary>Writes a line to the sync debug log. Never pass links or paths.</summary>
+    public Action<string>? SyncLog { get; set; }
+
     /// <summary>Returns true while a SABR local file is still downloading.</summary>
     public Func<string, bool>? IsSabrDownloadActive { get; set; }
 

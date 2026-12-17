@@ -1113,6 +1113,8 @@ namespace XivMediaPlayer
             MarkUpdateStep("location and housing");
             UpdateRoomSync();
             MarkUpdateStep("UpdateRoomSync");
+            UpdateEndWatch(); // not inside UpdateRoomSync: that returns early without a room
+            MarkUpdateStep("UpdateEndWatch");
 
             // Sync Polling Loop (TV placements only; media sync is live now)
             if (IsMediaSyncLocation(LocationKey))
@@ -1242,6 +1244,7 @@ namespace XivMediaPlayer
             _mediaManager = new MediaManager(_playerObject, _playerCamera, _dependencyManager.DependenciesDir);
             _mediaManager.SeekTimeClamper = ClampSeekTimeMs;
             _mediaManager.ShouldStayPaused = () => _roomHoldsPlayback;
+            _mediaManager.SyncLog = Diagnostics.SyncDebug.Log;
             _mediaManager.IsSabrDownloadActive = path => _ytDlpManager?.IsSabrDownloadActiveForPath(path) == true;
             _mediaManager.ResolveSabrPlayPath = path => _ytDlpManager?.ResolveSabrPlayPathForVlc(path);
             _mediaManager.OnErrorReceived += OnMediaError;
@@ -2808,6 +2811,7 @@ namespace XivMediaPlayer
                 && activeStream != null)
             {
                 _pluginLog.Information("[SABR] Buffer end reached while still downloading; resuming playback.");
+                Diagnostics.SyncDebug.Log("[End] Not an end: the SABR file is still downloading, playback resumes.");
                 long resumeMs = activeStream.Time;
                 _mediaManager.ChangeStream(_lastStreamObject, sabrPath!, _videoWindow.Size.Value.X, (int)resumeMs);
                 return;

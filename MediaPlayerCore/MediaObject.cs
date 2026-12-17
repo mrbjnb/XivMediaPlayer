@@ -128,7 +128,58 @@ namespace MediaPlayerCore {
     /// <summary>0 = nothing measured yet.</summary>
     public long LastBufferingMs => Interlocked.Read(ref _lastBufferingMs);
 
+    // Signs of life from VLC (TickCount64), for the end safety net. VLC sends no time event while it buffers
+    // or is paused, and keeps sending the same time while it waits to empty its output after the real end.
+    private long _lastTimeEventTick;
+    private long _lastNewTimeTick;
+    private long _lastLifeTick;
+    private long _steadyRunStartTick;
+    /// <summary>Since the last time event with a new value.</summary>
+    public long StandingStillMs => Environment.TickCount64 - Interlocked.Read(ref _lastNewTimeTick);
+    /// <summary>How long the same time has been repeating without a break (0 = the last event is over 1.5 s old).</summary>
+    public long SteadyStillMs {
+      get {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastTimeEventTick) > SteadyGapMs) return 0;
+        return now - Interlocked.Read(ref _steadyRunStartTick);
+      }
+    }
+    /// <summary>Since the last time or buffering event.</summary>
+    public long SilentMs => Environment.TickCount64 - Interlocked.Read(ref _lastLifeTick);
+    private const long SteadyGapMs = 1500;
+
+    private void MarkAlive() {
+      long now = Environment.TickCount64;
+      Interlocked.Exchange(ref _lastTimeEventTick, now);
+      Interlocked.Exchange(ref _lastNewTimeTick, now);
+      Interlocked.Exchange(ref _lastLifeTick, now);
+      Interlocked.Exchange(ref _steadyRunStartTick, now);
+    }
+
+    // One claim per video: VLC's end event and the safety net both have to claim it, so the end is handled once.
+    private int _endClaimed;
+    private bool TryClaimEnd() => Interlocked.CompareExchange(ref _endClaimed, 1, 0) == 0;
+    private void ClearEndClaim() => Interlocked.Exchange(ref _endClaimed, 0);
+    public bool EndClaimed => Volatile.Read(ref _endClaimed) != 0;
+
+    private void SyncLogLine(string text) => _parent?.SyncLog?.Invoke(text);
+
+    /// <summary>The safety net noticed an end that VLC did not report. Handled like VLC's own end event.</summary>
+    public bool ReportMissedEnd(string rule) {
+      if (_retired || _disposed || _isDisposing) return false;
+      long position = Interlocked.Read(ref _lastKnownTimeMs);
+      if (!TryClaimEnd()) {
+        SyncLogLine($"[End] Safety net {rule} ignored: already handled (position {position} ms).");
+        return false;
+      }
+      SyncLogLine($"[End] Noticed by safety net {rule}: position {position} ms, length {_cachedLengthMs} ms.");
+      PlaybackFinished?.Invoke(this, "OK");
+      return true;
+    }
+
     private void OnBufferingEvent(float cache) {
+      Interlocked.Exchange(ref _lastLifeTick, Environment.TickCount64);
+      Interlocked.Exchange(ref _steadyRunStartTick, Environment.TickCount64);
       if (cache < 100f) {
         Interlocked.CompareExchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64), 0);
         return;
@@ -145,11 +196,17 @@ namespace MediaPlayerCore {
       Interlocked.Exchange(ref _seekTargetMs, 0);
       Interlocked.Exchange(ref _playedMs, 0);
       Interlocked.Exchange(ref _prevTimeEventMs, -1);
+      MarkAlive();
     }
 
     private void OnTimeEvent(long timeMs) {
       Interlocked.Exchange(ref _lastKnownTimeMs, timeMs);
       long prev = Interlocked.Exchange(ref _prevTimeEventMs, timeMs);
+      long now = Environment.TickCount64;
+      long previousEventTick = Interlocked.Exchange(ref _lastTimeEventTick, now);
+      Interlocked.Exchange(ref _lastLifeTick, now);
+      if (prev != timeMs) Interlocked.Exchange(ref _lastNewTimeTick, now);
+      if (prev != timeMs || now - previousEventTick > SteadyGapMs) Interlocked.Exchange(ref _steadyRunStartTick, now);
       long step = timeMs - prev;
       if (prev >= 0 && step > 0 && step <= 2000) Interlocked.Add(ref _playedMs, step);
     }
@@ -436,6 +493,7 @@ namespace MediaPlayerCore {
             Interlocked.Exchange(ref _lastKnownTimeMs, value);
             // A seek always buffers again: count it from here, before VLC's first event arrives.
             Interlocked.Exchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64));
+            MarkAlive();
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
           }
@@ -514,6 +572,7 @@ namespace MediaPlayerCore {
         if (state == LibVLCSharp.Shared.VLCState.Stopped
             || state == LibVLCSharp.Shared.VLCState.Ended
             || state == LibVLCSharp.Shared.VLCState.Error) {
+          ClearEndClaim(); // an ended video that starts again can end once more
           bool playResult = _vlcPlayer.Play();
           state = _vlcPlayer.State;
           return playResult && (state == LibVLCSharp.Shared.VLCState.Playing
@@ -759,7 +818,17 @@ namespace MediaPlayerCore {
                   }
                 };
                 _vlcPlayer.EndReached += delegate {
-                  if (_retired) return; // replaced or stopped: not the current video
+                  // The position comes from the last time event: asking VLC from inside its own event can freeze it.
+                  long position = Interlocked.Read(ref _lastKnownTimeMs);
+                  if (_retired) { // replaced or stopped: not the current video
+                    SyncLogLine($"[End] VLC end event ignored: old video (position {position} ms).");
+                    return;
+                  }
+                  if (!TryClaimEnd()) {
+                    SyncLogLine($"[End] VLC end event ignored: already handled (position {position} ms).");
+                    return;
+                  }
+                  SyncLogLine($"[End] Reported by VLC: position {position} ms, length {_cachedLengthMs} ms.");
                   PlaybackFinished?.Invoke(this, "OK");
                 };
                 _vlcPlayer.EncounteredError += (s, e) => {
@@ -935,6 +1004,7 @@ namespace MediaPlayerCore {
               _vlcPlayer.Playing += playingHandler;
             }
 
+            ClearEndClaim(); // a new video (or the same one again) can end once more
             bool playResult = _vlcPlayer.Play();
             if (!playResult) {
               await Task.Delay(750);
