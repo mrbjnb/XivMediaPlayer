@@ -6664,6 +6664,9 @@ namespace XivMediaPlayer
                 return;
             }
 
+            // A jump that is still landing plays: forget it and pause normally below.
+            if (_roomJumpLandingSince != null) CancelRoomJumpLanding();
+
             // Standing still for a jump looks paused; a press now is the user's own pause.
             if (_roomJumpTargetMs != null)
             {

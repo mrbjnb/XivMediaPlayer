@@ -148,6 +148,30 @@ namespace MediaPlayerCore {
     public long SilentMs => Environment.TickCount64 - Interlocked.Read(ref _lastLifeTick);
     private const long SteadyGapMs = 1500;
 
+    // Where a seek really landed. While paused after a seek VLC reports the requested time, so a jump plays on and
+    // reads the first time events: two forward steps of 1-1000 ms, far enough from where the seek started.
+    private int _landCount;
+    private long _landPrevMs = -1;
+    private long _landFromMs;
+
+    /// <summary>True once the time after the last seek is known; nowMs is the last time event plus its age.</summary>
+    public bool TryGetLandedTime(out long nowMs) {
+      nowMs = 0;
+      if (Interlocked.Read(ref _seekTick) == 0 || Volatile.Read(ref _landCount) < 2) return false;
+      nowMs = Interlocked.Read(ref _lastKnownTimeMs) + Math.Max(0, Environment.TickCount64 - Interlocked.Read(ref _lastTimeEventTick));
+      return true;
+    }
+
+    private void OnLandingTimeEvent(long timeMs) {
+      long previous = Interlocked.Exchange(ref _landPrevMs, timeMs);
+      long step = timeMs - previous;
+      if (previous >= 0 && step >= 1 && step <= 1000 && Math.Abs(timeMs - Interlocked.Read(ref _landFromMs)) > 1000) {
+        Interlocked.Increment(ref _landCount);
+      } else {
+        Interlocked.Exchange(ref _landCount, 0);
+      }
+    }
+
     private void MarkAlive() {
       long now = Environment.TickCount64;
       Interlocked.Exchange(ref _lastTimeEventTick, now);
@@ -196,12 +220,15 @@ namespace MediaPlayerCore {
       Interlocked.Exchange(ref _seekTargetMs, 0);
       Interlocked.Exchange(ref _playedMs, 0);
       Interlocked.Exchange(ref _prevTimeEventMs, -1);
+      Interlocked.Exchange(ref _landCount, 0);
+      Interlocked.Exchange(ref _landPrevMs, -1);
       MarkAlive();
     }
 
     private void OnTimeEvent(long timeMs) {
       Interlocked.Exchange(ref _lastKnownTimeMs, timeMs);
       long prev = Interlocked.Exchange(ref _prevTimeEventMs, timeMs);
+      OnLandingTimeEvent(timeMs);
       long now = Environment.TickCount64;
       long previousEventTick = Interlocked.Exchange(ref _lastTimeEventTick, now);
       Interlocked.Exchange(ref _lastLifeTick, now);
@@ -504,6 +531,9 @@ namespace MediaPlayerCore {
             // A seek always buffers again: count it from here, before VLC's first event arrives.
             Interlocked.Exchange(ref _bufferingSince, Math.Max(1, Environment.TickCount64));
             MarkAlive();
+            Interlocked.Exchange(ref _landCount, 0);
+            Interlocked.Exchange(ref _landPrevMs, -1);
+            Interlocked.Exchange(ref _landFromMs, fromMs);
             SeekLog(reason, fromMs, value, "sent");
             _vlcPlayer.Time = value;
             _bufferedWaveProvider?.ClearBuffer();
