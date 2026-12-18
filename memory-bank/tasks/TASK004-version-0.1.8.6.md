@@ -6,9 +6,9 @@
 
 ## For the human
 - Goal: every video that runs to its end is followed by Loop, the next in the queue, or the room's stop, once. Friends jump back when the host skips back. The sync log can explain the host's small jump back at the start.
-- Works: four commits are written locally (not compiled, not pushed, not tested).
-- Blocked: your OK to push `test/room-sync` (starts the dev build), then the code review and the in-game test.
-- Next decision: push, later the tag `testing_0.1.8.6`.
+- Works: pushed; the dev build at `5c7f7cb` passed with 0 errors and 413 warnings (run 50206525056); released as `testing_0.1.8.6`. Tested once on 2026-12-18: every missing end was caught by rule A, but the picture stood still about 9 s at the end, and jumps landed 3-7 s early.
+- Blocked: nothing here. The fixes for what the test showed are in TASK005 (0.1.8.7).
+- Next step: the 0.1.8.7 test (TASK005). This task stays In Progress until it confirms the end handling.
 
 ## Original Request (summarised)
 In the 0.1.8.5 test a finished video got stuck on the host's screen: Loop, the queue and the room's stop all wait for VLC's end event, and the host's logs show none. The host's video also jumped back a little at the start, cause unknown. The user decided on 2026-12-18: friends jump back when the host skips back and they are more than 3 s ahead; no sign of life from VLC for 30 s in the last 15 s of a video counts as ended.
@@ -33,7 +33,7 @@ Release: baseline 0 errors, 413 warnings (0.1.8.5 dev build). Ask before the pus
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 50% (implemented; GitHub build, code review and in-game test pending)
+**Overall Status:** In Progress - 85% (released as testing_0.1.8.6; tested once; the 0.1.8.7 test is next)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -42,7 +42,7 @@ Release: baseline 0 errors, 413 warnings (0.1.8.5 dev build). Ask before the pus
 | 4.2 | Sync log: seeks with reason, host start | Implemented | 2026-12-18 | Not compiled, not reviewed |
 | 4.3 | Friends jump back with the host | Implemented | 2026-12-18 | Not compiled, not reviewed |
 | 4.4 | Changelog and memory bank | Implemented | 2026-12-18 | |
-| 4.5 | GitHub build, code review, push, tag | In Progress | 2026-12-18 | Pushed; the dev build result and a tag are not recorded here |
+| 4.5 | GitHub build, code review, push, tag | Done | 2026-12-18 | Dev build 0 errors, 413 warnings; `testing_0.1.8.6` released |
 | 4.6 | In-game test (table below) | In Progress | 2026-12-18 | Tested once (host and one friend); see the log. Tick `Note.txt` only after it passes |
 
 ## Test table (everyone ticks "Sync debug log" before the first video and exports at the end, without unticking it)

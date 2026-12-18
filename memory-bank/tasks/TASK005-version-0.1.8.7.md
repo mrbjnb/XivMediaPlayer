@@ -64,4 +64,5 @@ Release: baseline 0 errors, 413 warnings. Ask before the push and before tag `te
 ## Progress Log
 ### 2026-12-19
 - Built commits 1-4 locally. Nothing compiled, pushed or tested. Implemented only; code review and in-game test are not done.
-- Plan wording: "RefreshRoomHold treats the landing like a running wait". Not done on purpose: that flag makes `UpdateRoomRepeatedHold` pause a playing video, which would stop the time events the landing needs. Only the early return in `ApplyRoomPlaying` treats it like a wait.
+- Plan wording: "RefreshRoomHold treats the landing like a running wait". Not done: not needed. The early return in `ApplyRoomPlaying` covers it, and `UpdateRoomRepeatedHold` does nothing in phase playing without a start pending.
+- Fix 1 after code review round 4 (READY TO PUSH): a landing that looks "not playing" is cancelled only after its first 1500 ms (`RoomSyncLandingStartGraceMs`), or at once when the user paused. VLC applies the `Resume()` after a seek a little later. Not compiled.
