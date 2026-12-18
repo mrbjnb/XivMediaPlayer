@@ -298,7 +298,9 @@ namespace XivMediaPlayer
             string? stopReason = null;
             if (!ReferenceEquals(stream, _mediaManager?.ActiveStream)) stopReason = "another stream";
             else if (state == null || state.LoadId != _roomStartLogLoadId) stopReason = "another load";
-            else if (_isIntentionallyPaused || state.Phase != "playing" || stream.VlcState == LibVLCSharp.Shared.VLCState.Paused) stopReason = "paused";
+            else if (_isIntentionallyPaused || state.Phase != "playing") stopReason = "paused";
+            // Resume() only queues the change: VLC still reports Paused for a moment after it.
+            else if (since >= 1000 && stream.VlcState == LibVLCSharp.Shared.VLCState.Paused) stopReason = "paused";
             if (stopReason != null)
             {
                 Diagnostics.SyncDebug.Log($"Start +{since} ms: log ended early ({stopReason}).");
