@@ -165,14 +165,14 @@ namespace MediaPlayerCore {
     private void SyncLogLine(string text) => _parent?.SyncLog?.Invoke(text);
 
     /// <summary>The safety net noticed an end that VLC did not report. Handled like VLC's own end event.</summary>
-    public bool ReportMissedEnd(string rule) {
+    public bool ReportMissedEnd(string rule, long stillMs) {
       if (_retired || _disposed || _isDisposing) return false;
       long position = Interlocked.Read(ref _lastKnownTimeMs);
       if (!TryClaimEnd()) {
         SyncLogLine($"[End] Safety net {rule} ignored: already handled (position {position} ms).");
         return false;
       }
-      SyncLogLine($"[End] Noticed by safety net {rule}: position {position} ms, length {_cachedLengthMs} ms.");
+      SyncLogLine($"[End] Noticed by safety net {rule}: position {position} ms, length {_cachedLengthMs} ms, time stood still for {stillMs} ms.");
       PlaybackFinished?.Invoke(this, "OK");
       return true;
     }
