@@ -25,6 +25,9 @@ namespace XivMediaPlayer.Diagnostics
         private const float GlowMargin = 0.75f; // box grows by this share of the TV size on each side (glow area)
         private const int MaxShaderRects = 64; // shader only gets the first 64 addon rects
         private const float FullScreenShare = 0.9f;
+        // Same values as the shader: below this alpha a name-only pixel is the glow and fades out.
+        private const float NameGlowLow = 0.35f;
+        private const float NameGlowHigh = 0.55f;
 
         private sealed class Source
         {
@@ -454,6 +457,12 @@ namespace XivMediaPlayer.Diagnostics
                     float leakOld = 0f, leakNew = 0f;
                     float wt = Sat((bbA - 0.05f) / (0.12f - 0.05f));
                     float uiWeight = wt * wt * (3f - 2f * wt); // HLSL smoothstep(0.05, 0.12, bbA)
+                    // Covered only by name tags or other full-screen rects (shader: !inWindow, with rects): the soft glow fades.
+                    if (insideUi && !inWindow && rectCount != 0)
+                    {
+                        float nt = Sat((bbA - NameGlowLow) / (NameGlowHigh - NameGlowLow));
+                        uiWeight *= nt * nt * (3f - 2f * nt); // HLSL smoothstep(NameGlowLow, NameGlowHigh, bbA)
+                    }
                     if (insideUi)
                     {
                         if (gotPre)

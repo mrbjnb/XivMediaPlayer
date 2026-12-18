@@ -124,7 +124,7 @@ namespace XivMediaPlayer.Compositing {
     [StructLayout(LayoutKind.Sequential)]
     private unsafe struct UIConstants {
       public fixed float UIRects[256]; // 64 * 4 (x, y, w, h)
-      public fixed float UIRectTypes[64]; // 0 = standard, 1 = MJI
+      public fixed float UIRectTypes[64]; // 0 = standard, 1 = MJI, 2-4 = special addons, 5 = covers at least 90 % of the screen
       public int UIRectCount;
       public float _pad0;
       public float _pad1;
@@ -1299,6 +1299,7 @@ float4 PS(VS_OUT input) : SV_TARGET {
   
   // Check if this pixel is inside any UI bounding box
   bool insideUI = false;
+  bool inWindow = false; // inside any rect that is not a full-screen one (type 5)
   int rectType = 0; // 0 = Standard, 1 = MJI, 2 = ActionDetail
   // Only pixels on the visible screen surface use the UI result, so skip the rect loop elsewhere.
   bool needsUiTest = isInside && occlusion < 0.999;
@@ -1313,14 +1314,20 @@ float4 PS(VS_OUT input) : SV_TARGET {
           uint compIdx = uiIdx % 4u;
           float typeVal = UIRectTypes[vecIdx][compIdx];
           
-          if (typeVal > 3.5) {
-              rectType = 4; // _ToDoList takes highest precedence
-          } else if (typeVal > 2.5 && rectType < 4) {
-              rectType = 3; // MjlHud
-          } else if (typeVal > 1.5 && rectType < 3) {
-              rectType = 2; // ActionDetail
-          } else if (typeVal > 0.5 && rectType < 2) {
-              rectType = 1; // MJI
+          if (typeVal > 4.5) {
+              // Type 5 (tested first): a rect covering at least 90 % of the screen (name tags, other plugins'
+              // overlays). It is not a window: only name tags and overlays may cover the pixel.
+          } else {
+              inWindow = true;
+              if (typeVal > 3.5) {
+                  rectType = 4; // _ToDoList takes highest precedence
+              } else if (typeVal > 2.5 && rectType < 4) {
+                  rectType = 3; // MjlHud
+              } else if (typeVal > 1.5 && rectType < 3) {
+                  rectType = 2; // ActionDetail
+              } else if (typeVal > 0.5 && rectType < 2) {
+                  rectType = 1; // MJI
+              }
           }
       }
   }
@@ -1329,6 +1336,7 @@ float4 PS(VS_OUT input) : SV_TARGET {
   // allow the alpha mask to still apply everywhere.
   if (UIRectCount == 0) {
       insideUI = true;
+      inWindow = true; // old behaviour
   }
   
   if (insideUI && isInside && occlusion < 0.999) {
@@ -1358,6 +1366,14 @@ float4 PS(VS_OUT input) : SV_TARGET {
           // showed up on the screen. Only real UI alpha (measured >= 0.12) may use the reconstruction;
           // it fades in between 0.05 and 0.12 and plain scenery shows the clean TV picture.
           float uiWeight = smoothstep(0.05, 0.12, bbAlpha);
+
+          // Covered only by name tags (no real window): the game's soft dark glow around the letters (alpha
+          // 0.15-0.31) must not be laid over the TV; the letters (alpha 1.0) stay. Windows are unchanged.
+          const float NameGlowLow = 0.35;
+          const float NameGlowHigh = 0.55;
+          if (!inWindow) {
+              uiWeight *= smoothstep(NameGlowLow, NameGlowHigh, bbAlpha);
+          }
 
           if (trueAlpha > 0.01 && uiWeight > 0.0) {
               // Get extrapolated subtractive vignette to match FFXIV's post-processing
@@ -1789,6 +1805,7 @@ float4 PS(VS_OUT input) : SV_TARGET {
         var uiConsts = new UIConstants {
             UIRectCount = Math.Min(64, uiRects?.Count ?? 0)
         };
+        double screenArea = (double)screenWidth * screenHeight;
         for (int i = 0; i < uiConsts.UIRectCount; i++) {
             var r = uiRects[i];
             uiConsts.UIRects[i * 4 + 0] = r.X;
@@ -1796,8 +1813,11 @@ float4 PS(VS_OUT input) : SV_TARGET {
             uiConsts.UIRects[i * 4 + 2] = r.W;
             uiConsts.UIRects[i * 4 + 3] = r.H;
             
-            // Flag addons so the shader treats them differently: 2 = _ActionContents, 3 = MJI (Island Sanctuary HUD), 4 = _ToDoList, 0 = Standard
-            if (r.Name != null && r.Name.StartsWith("_ActionContents")) {
+            // Flag addons so the shader treats them differently: 2 = _ActionContents, 3 = MJI (Island Sanctuary HUD), 4 = _ToDoList,
+            // 5 = covers at least 90 % of the screen (name tags, other plugins' overlays), 0 = Standard
+            if ((double)r.W * r.H >= 0.9 * screenArea) {
+                uiConsts.UIRectTypes[i] = 5.0f;
+            } else if (r.Name != null && r.Name.StartsWith("_ActionContents")) {
                 uiConsts.UIRectTypes[i] = 2.0f;
             } else if (r.Name != null && r.Name.StartsWith("MJI")) {
                 uiConsts.UIRectTypes[i] = 3.0f;
