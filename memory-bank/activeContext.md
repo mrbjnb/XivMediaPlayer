@@ -13,17 +13,18 @@
 
 ## Open tasks
 - TASK004 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK004-version-0.1.8.6.md)
-- TASK003 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK003-version-0.1.8.5.md)
+- TASK003 — in progress — released as testing_0.1.8.5, tested once in the game; follow-ups in TASK004 — [record](tasks/TASK003-version-0.1.8.5.md)
 - TASK002 — in progress — released; only the check mark icon is not confirmed — [record](tasks/TASK002-version-0.1.8.4.md)
 
 ## Recently finished (last ~5)
+- Testing release 0.1.8.5 — published 2026-12-16 (tag `testing_0.1.8.5` at `1ea8e4f`; dev build 0 errors, 413 warnings).
 - Testing release 0.1.8.4 — published 2026-12-15 (tag `testing_0.1.8.4`, `737f305`; dev build 0 errors, 413 warnings).
 - TASK001 — memory bank — completed 2026-12-15.
 
 ## Next steps
 1. Ask before the push; the GitHub build must show 0 errors and at most 413 warnings.
 2. Code review, then ask before the tag `testing_0.1.8.6`.
-3. In-game test (table in the TASK003 record; everyone ticks "Sync debug log" and exports it after).
+3. In-game test (table in the TASK004 record; everyone ticks "Sync debug log" and exports it after).
 4. Tick finished items in `Note.txt` (main folder) only after the in-game test.
 
 ## Decisions to preserve

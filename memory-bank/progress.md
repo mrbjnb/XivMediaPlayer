@@ -10,7 +10,7 @@
 
 ## What is left
 - TASK004 (0.1.8.6): implemented locally (4 commits); GitHub build, code review and in-game test pending.
-- TASK003 (0.1.8.5): implemented locally (6 commits); GitHub build, review of the review fix and in-game test pending.
+- TASK003 (0.1.8.5): released as testing_0.1.8.5 and tested once in the game; the follow-ups (end of video, skip back, sync log) are in TASK004.
 - TASK002 (0.1.8.4): only the check mark icon is not confirmed.
 - Shared queue for the room (server first).
 - Lag step 2: a helper process to start yt-dlp: on hold (0.1.8.2 froze the game four times per paste; no lag noticed in 0.1.8.3).

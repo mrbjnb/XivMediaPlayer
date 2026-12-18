@@ -8,7 +8,7 @@
 - Goal: no account at risk; finished videos do not play again; one good jump for a friend who is behind.
 - Works: six commits pushed; the dev build had 0 errors and 413 warnings; tested once in the game (see the log below).
 - Open: the follow-up fixes are in TASK004 (0.1.8.6).
-- Next decision: the tag `testing_0.1.8.5` is not needed if 0.1.8.6 replaces it.
+- Next decision: none here. The tag `testing_0.1.8.5` exists (published 2026-12-16).
 
 ## Original Request (summarised)
 Three players tested 0.1.8.4. Waiting for links, pausing and the loading icon work. Finished videos played again, a friend who was behind kept jumping, one player got YouTube's bot check, and a code check showed that login cookies could be sent to other websites (seen in code, not checked on the network). The user decided each item on 2026-12-16.
@@ -37,7 +37,7 @@ Release: baseline 0 errors, 413 warnings (0.1.8.4 dev build). Ask before the pus
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 60% (implemented; GitHub build, code review and in-game test pending)
+**Overall Status:** In Progress - 85% (released as testing_0.1.8.5; built, tested once in the game; remaining test rows open)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -47,9 +47,9 @@ Release: baseline 0 errors, 413 warnings (0.1.8.4 dev build). Ask before the pus
 | 3.3 | End of video and Loop | Implemented | 2026-12-16 | Not compiled yet |
 | 3.4 | One good jump | Implemented | 2026-12-16 | Not compiled yet |
 | 3.5 | Icon above the name | Implemented | 2026-12-16 | Height needs a look in the game |
-| 3.6 | GitHub build, code review, push, tag | In Progress | 2026-12-16 | Review round 1 done; no build or push yet; ask before push and tag |
-| 3.7 | In-game test (table below) | Not Started | 2026-12-16 | Tick `Note.txt` only after it passes |
-| 3.8 | Follow a host skip near the end | Implemented | 2026-12-16 | Not compiled, not reviewed |
+| 3.6 | GitHub build, code review, push, tag | Done | 2026-12-18 | Dev build 0 errors, 413 warnings; tag published 2026-12-16 |
+| 3.7 | In-game test (table below) | In Progress | 2026-12-18 | Tested once; rows not ticked one by one. Tick `Note.txt` only after it passes |
+| 3.8 | Follow a host skip near the end | Implemented | 2026-12-18 | In the released build; no test row confirmed yet |
 
 ## Test table (everyone on 0.1.8.5, Sync debug log ticked)
 | Test | Expected |
@@ -79,3 +79,4 @@ Release: baseline 0 errors, 413 warnings (0.1.8.4 dev build). Ask before the pus
 - Code review round 1 found one problem (a host skip near the end was not followed); fixed in a sixth commit. Not compiled or reviewed again.
 ### 2026-12-18
 - Tested by the user's group. A finished video got stuck on the host's screen (no end event in the host's logs), and the host's video jumped back a little at the start. Follow-up: TASK004. Test table rows not ticked yet one by one.
+- Facts: pushed; dev build 0 errors, 413 warnings; tag `testing_0.1.8.5` at `1ea8e4f` published 2026-12-16 (Testing Release run 49740148779). Status stays In Progress until the remaining test rows are checked.
