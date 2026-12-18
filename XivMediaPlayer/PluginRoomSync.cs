@@ -43,6 +43,8 @@ namespace XivMediaPlayer
         /// <summary>No jump to a place this close to the end.</summary>
         private const long RoomSyncNoJumpBeforeEndMs = 15000;
         private static readonly TimeSpan RoomSyncJumpWaitLimit = TimeSpan.FromSeconds(15);
+        /// <summary>A new landing may still look paused this long: VLC applies the Resume() that follows the seek a little later.</summary>
+        private const long RoomSyncLandingStartGraceMs = 1500;
         /// <summary>When the room stops, a video with this little left is allowed to finish.</summary>
         private const long RoomSyncFinishMs = 3000;
         /// <summary>Icon height above the character, when the game gives no name tag position at all.</summary>
@@ -1096,7 +1098,9 @@ namespace XivMediaPlayer
             var state = _roomState;
             var stream = _mediaManager?.ActiveStream;
             if (_roomSync == null || state == null || stream == null || stream != _roomJumpLandingStream || _isResolvingMedia
-                || state.LoadId != _roomJumpLandingLoadId || stream.PlaybackState != NAudio.Wave.PlaybackState.Playing)
+                || state.LoadId != _roomJumpLandingLoadId
+                || (stream.PlaybackState != NAudio.Wave.PlaybackState.Playing
+                    && (_isIntentionallyPaused || (DateTime.UtcNow - since).TotalMilliseconds >= RoomSyncLandingStartGraceMs)))
             {
                 CancelRoomJumpLanding();
                 return;
