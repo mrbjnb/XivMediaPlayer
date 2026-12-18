@@ -9,7 +9,8 @@
 - Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing).
 
 ## What is left
-- TASK004 (0.1.8.6): implemented locally (4 commits); GitHub build, code review and in-game test pending.
+- TASK005 (0.1.8.7): implemented locally (3 fixes); GitHub build, code review and in-game test pending.
+- TASK004 (0.1.8.6): tested once in the game; follow-ups in TASK005.
 - TASK003 (0.1.8.5): released as testing_0.1.8.5 and tested once in the game; the follow-ups (end of video, skip back, sync log) are in TASK004.
 - TASK002 (0.1.8.4): only the check mark icon is not confirmed.
 - Shared queue for the room (server first).
@@ -23,5 +24,5 @@
 - One player got YouTube's bot check.
 - Login cookies could be sent to other websites (seen in code, not checked on the network).
 - One player feels 1-2 s off from the start; cause unknown.
-- 0.1.8.5 test: a finished video got stuck on the host's screen (VLC's end event missing); the host's video jumps back a little at the start, cause unknown. 0.1.8.6 adds a safety net and log lines; not tested.
+- 0.1.8.5 test: a finished video got stuck on the host's screen (VLC's end event missing); the host's video jumps back a little at the start, cause unknown. 0.1.8.6 added a safety net (it caught every missing end) and log lines. Its test showed: the end wait is too long, jumps land 3-7 s early on YouTube files, a dark smear around names over the TV; fixes in 0.1.8.7, not tested.
 - A non-YouTube site answers 403; not in 0.1.8.5.

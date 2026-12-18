@@ -2,6 +2,12 @@
 
 Write the changes under `## <version>` before tagging a release. The release uses that part as its text.
 
+## 0.1.8.7
+- Fixed: after a video ends, Loop, the queue or the room's stop now follow about 3 s after the picture stops (it was about 9 s)
+- Fixed: a friend who is behind is in sync after at most 3 jumps, also on videos whose jumps land too early. A jump now measures where it landed before it waits
+- Fixed: the faint dark smear around names in front of the TV (UI culling)
+- Changed: the sync debug log shows "Jump landed" lines and how long the time stood still at an end
+
 ## 0.1.8.6
 - Fixed: a finished video no longer gets stuck. If VLC does not report the end, the plugin notices it itself, so Loop, the queue and the room's stop work
 - Fixed: a friend whose room video was left to finish after the room stopped no longer restarts it with Loop

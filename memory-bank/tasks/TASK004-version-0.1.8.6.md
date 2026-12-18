@@ -42,8 +42,8 @@ Release: baseline 0 errors, 413 warnings (0.1.8.5 dev build). Ask before the pus
 | 4.2 | Sync log: seeks with reason, host start | Implemented | 2026-12-18 | Not compiled, not reviewed |
 | 4.3 | Friends jump back with the host | Implemented | 2026-12-18 | Not compiled, not reviewed |
 | 4.4 | Changelog and memory bank | Implemented | 2026-12-18 | |
-| 4.5 | GitHub build, code review, push, tag | Not Started | 2026-12-18 | Ask before push and tag |
-| 4.6 | In-game test (table below) | Not Started | 2026-12-18 | Tick `Note.txt` only after it passes |
+| 4.5 | GitHub build, code review, push, tag | In Progress | 2026-12-18 | Pushed; the dev build result and a tag are not recorded here |
+| 4.6 | In-game test (table below) | In Progress | 2026-12-18 | Tested once (host and one friend); see the log. Tick `Note.txt` only after it passes |
 
 ## Test table (everyone ticks "Sync debug log" before the first video and exports at the end, without unticking it)
 | Test | Expected |
@@ -68,3 +68,4 @@ Release: baseline 0 errors, 413 warnings (0.1.8.5 dev build). Ask before the pus
 ## Progress Log
 ### 2026-12-18
 - Built commits 1-4 locally. Nothing compiled, pushed or tested. Implemented only; code review and in-game test are not done.
+- Test result (host and one friend, sync logs exported). Works: every end that VLC did not report was caught by the safety net (rule A), and Loop and the room's stop followed each time, exactly once. The starts were smooth on the host, with no step back in VLC's time. Problems left, planned in TASK005: the host's picture stood still about 9 s at the end before Loop or Stop; a friend's jumps landed 3-7 s before the target; a faint dark smear around names in front of the TV. The host's small jump back at the start did not show in VLC's time.
