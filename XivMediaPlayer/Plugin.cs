@@ -2101,6 +2101,9 @@ namespace XivMediaPlayer
         /// <summary>
         /// Retries playback when media loaded but VLC did not start playing automatically.
         /// </summary>
+        /// <summary>The load whose "ended video left alone" line is already in the sync log.</summary>
+        private int _endedLeftLogGeneration = -1;
+
         private void TryEnsurePlaybackStarted(bool force = false)
         {
             if (_disposed || _isIntentionallyPaused || _isResolvingMedia || !_streamWasPlaying)
@@ -2143,6 +2146,20 @@ namespace XivMediaPlayer
 
             if (_playbackEnsureAttempts >= 8)
             {
+                return;
+            }
+
+            // A video that really played and now Ended is over: the end handling (Loop, queue, room) decides what comes next.
+            // Starting it again would replay it from the beginning. A link that never played (VLC also reports Ended when it
+            // failed to open) and a live stream are still retried below.
+            if (vlcState == LibVLCSharp.Shared.VLCState.Ended && !_lastStreamIsLive && activeStream.PlayedMs > 0)
+            {
+                int loadGeneration = Volatile.Read(ref _mediaLoadGeneration);
+                if (_endedLeftLogGeneration != loadGeneration)
+                {
+                    _endedLeftLogGeneration = loadGeneration;
+                    Diagnostics.SyncDebug.Log("[Play] An ended video is left for the end handling (not started again).");
+                }
                 return;
             }
 
