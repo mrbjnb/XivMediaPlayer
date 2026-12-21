@@ -619,22 +619,6 @@ namespace XivMediaPlayer
             Compositing.ShaderCompileHelper.LogIssue = message => _pluginLog.Warning(message);
             _dependencyManager = new DependencyManager(configDir, pluginDir, version, _pluginLog);
 
-            // Initialize dependency update manager
-            var depUpdateManager = new DependencyUpdateManager(configDir, pluginDir, _pluginLog);
-            
-            // Check and update dependencies on startup (in background)
-            Task.Run(async () => 
-            {
-                try
-                {
-                    await depUpdateManager.CheckAndUpdateDependenciesAsync();
-                }
-                catch (Exception ex)
-                {
-                    _pluginLog.Error($"Error during dependency update check: {ex.Message}");
-                }
-            });
-
             // Bypass Dalamud's assembly resolver for CefSharp natively (just in case)
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) => { return null; };
 
@@ -770,9 +754,6 @@ namespace XivMediaPlayer
 
             _watchPartyWindow = new WatchPartyWindow(this);
             _lyricsWindow = new LyricsWindow(this, _pluginInterface, _pluginLog);
-
-            // Initialize command manager for dependency updates
-            var updateCommandManager = new CommandManager(commandManager, _pluginLog, depUpdateManager);
 
             _windowSystem.AddWindow(_videoWindow);
             _windowSystem.AddWindow(_settingsWindow);

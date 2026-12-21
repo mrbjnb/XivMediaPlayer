@@ -2,6 +2,9 @@
 
 Write the changes under `## <version>` before tagging a release. The release uses that part as its text.
 
+## 0.1.8.8
+- Removed: the /xmpupdate command; it did not update anything
+
 ## 0.1.8.7
 - Fixed: after a video ends, Loop, the queue or the room's stop now follow about 3 s after the picture stops (it was about 9 s)
 - Fixed: a friend who is behind is in sync after at most 3 jumps, also on videos whose jumps land too early. A jump now measures where it landed before it waits
