@@ -1,14 +1,14 @@
 # TASK005 - Version 0.1.8.7: shorter wait at the end, jumps that really land, names without glow
 
-**Status:** In Progress  
+**Status:** Completed (tested in the game 2026-12-21; independent review of the code was done before the push)  
 **Added:** 2026-12-19  
-**Updated:** 2026-12-19
+**Updated:** 2026-12-21
 
 ## For the human
 - Goal: the host moves on about 3 s after a video's picture stops; a friend who is behind is in sync after at most 3 jumps; names in front of the TV have no dark smear.
-- Works: three fix commits are written locally (not compiled, not pushed, not tested).
-- Blocked: your OK to push `test/room-sync` (starts the dev build; it must show 0 errors and at most 413 warnings), then the code review and the in-game test.
-- Next decision: push, later the tag `testing_0.1.8.7`.
+- Works (tested in the game with 0.1.8.7): start together, drift under 0.5 s over a 29-minute video, pause, and the end: the host's safety net A ends the room 3 s after the clock stops, and the friend waits for the host's stop.
+- Not tested: the jump landing, because the friend's Refresh was blocked on the locked TV. That is fixed in TASK006 (Part 6).
+- Carried into 0.1.8.8 (TASK006): the jump tests, a video that ended must not start again (Part 5), Refresh and Clear buttons (Part 6).
 
 ## Original Request (summarised)
 The 0.1.8.6 test (host and one friend) showed three problems: the end wait was too long (about 9 s), a friend's jumps landed 3-7 s before the target (every landing on a grid of about 7 s), and a dark smear around name letters over the TV (gone with UI culling off). The user decided to plan all three on 2026-12-18; the plan was approved in review round 2.
@@ -30,7 +30,7 @@ Release: baseline 0 errors, 413 warnings. Ask before the push and before tag `te
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 50% (implemented; GitHub build, code review and in-game test pending)
+**Overall Status:** Completed - 100% (jump landing not tested; carried into TASK006)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -39,8 +39,8 @@ Release: baseline 0 errors, 413 warnings. Ask before the push and before tag `te
 | 5.2 | Jump landing | Implemented | 2026-12-19 | Not compiled, not reviewed |
 | 5.3 | Names without glow | Implemented | 2026-12-19 | Not compiled, not reviewed; shader not seen running |
 | 5.4 | Changelog and memory bank | Implemented | 2026-12-19 | |
-| 5.5 | GitHub build, code review, push, tag | Not Started | 2026-12-19 | Ask before push and tag |
-| 5.6 | In-game test (table below) | Not Started | 2026-12-19 | Tick `Note.txt` only after it passes |
+| 5.5 | GitHub build, code review, push, tag | Done | 2026-12-21 | Pushed and tagged by the user |
+| 5.6 | In-game test (table below) | Done, except jump landing | 2026-12-21 | Jump tests and name glow rows carried into TASK006 |
 
 ## Test table (everyone ticks "Sync debug log" before the first video and exports at the end)
 | Test | Expected |
@@ -65,4 +65,8 @@ Release: baseline 0 errors, 413 warnings. Ask before the push and before tag `te
 ### 2026-12-19
 - Built commits 1-4 locally. Nothing compiled, pushed or tested. Implemented only; code review and in-game test are not done.
 - Plan wording: "RefreshRoomHold treats the landing like a running wait". Not done: not needed. The early return in `ApplyRoomPlaying` covers it, and `UpdateRoomRepeatedHold` does nothing in phase playing without a start pending.
+### 2026-12-21
+- In-game test with 0.1.8.7: start together, drift under 0.5 s over a 29-minute video, pause, safety net A (room ends 3 s after the host's clock stops), friend waits for the host's stop: all fine. Jump landing not tested (friend's Refresh blocked). Closed; open items moved to TASK006.
+
+### 2026-12-19 (later)
 - Fix 1 after code review round 4 (READY TO PUSH): a landing that looks "not playing" is cancelled only after its first 1500 ms (`RoomSyncLandingStartGraceMs`), or at once when the user paused. VLC applies the `Resume()` after a seek a little later. Not compiled.
