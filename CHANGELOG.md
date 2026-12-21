@@ -4,6 +4,7 @@ Write the changes under `## <version>` before tagging a release. The release use
 
 ## 0.1.8.8
 - Removed: the /xmpupdate command; it did not update anything
+- Subtitles: the One line box can follow the TV (Settings → Subtitles → Follow the TV): it sits on the TV's bottom edge, as wide as the TV, and scales with it
 
 ## 0.1.8.7
 - Fixed: after a video ends, Loop, the queue or the room's stop now follow about 3 s after the picture stops (it was about 9 s)

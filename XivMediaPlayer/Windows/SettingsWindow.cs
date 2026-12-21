@@ -491,6 +491,17 @@ namespace XivMediaPlayer.Windows
                 }
             }
 
+            bool followTv = cfg.LyricsFollowTv;
+            if (ImGui.Checkbox(Localize("Follow the TV"), ref followTv))
+            {
+                cfg.LyricsFollowTv = followTv;
+                cfg.Save();
+            }
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip(Localize("One line view only: the box sits on the bottom edge of the TV, as wide as the TV, and grows and shrinks with it. It can't be moved while it follows. Untick to move it yourself."));
+            }
+
             ImGui.Spacing();
             ImGui.Separator();
             ImGui.TextUnformatted(Localize("Look"));

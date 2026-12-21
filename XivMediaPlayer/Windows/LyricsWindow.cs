@@ -88,6 +88,12 @@ namespace XivMediaPlayer.Windows
 
         // Box size per view: the size last set by the code (view switch / settings) or by dragging the corner.
         private int _appliedView = -1;
+        // Follow the TV (One line view only): decided in PreDraw, used in Draw.
+        private bool _following;
+        private Vector2 _followMin;
+        private Vector2 _followMax;
+        private static readonly Vector2 NormalMinimumSize = new(240, 60);
+        private static readonly Vector2 FollowMinimumSize = new(40, 20);
         private Vector2 _appliedSize;
         private bool _sizeNeedsSave;
         // Line heights from the last frame, for the One line default size (fits lyric + translation).
@@ -274,6 +280,17 @@ namespace XivMediaPlayer.Windows
         public override void PreDraw()
         {
             Flags = _plugin.Config.LyricsLocked && !PreviewActive ? BaseFlags | LockedFlags : BaseFlags;
+            // Following starts only once the One line view is already applied (see ApplyBoxSize).
+            var cfgFollow = _plugin.Config;
+            _following = cfgFollow.LyricsFollowTv && !cfgFollow.LyricsFullView && !PreviewActive && _appliedView == 0
+                && _plugin.TryGetCurrentTvScreenRect(out _followMin, out _followMax);
+            if (_following) Flags |= ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize;
+            // A narrow TV needs a smaller minimum than the normal 240 x 60.
+            SizeConstraints = new WindowSizeConstraints
+            {
+                MinimumSize = _following ? FollowMinimumSize : NormalMinimumSize,
+                MaximumSize = new Vector2(3840, 2160),
+            };
             CollectExtraChars();
             EnsureFonts();
         }
@@ -289,10 +306,46 @@ namespace XivMediaPlayer.Windows
             bool showControls = !locked && (hovered || PreviewActive || _sourceComboOpen);
             if (locked) _sourceComboOpen = false;
 
-            ApplyBoxSize(cfg);
+            // The window font scale stays between frames: back to 1 before anything is measured.
+            ImGui.SetWindowFontScale(1f);
 
-            Vector2 winPos = ImGui.GetWindowPos();
-            Vector2 winSize = ImGui.GetWindowSize();
+            // One restore rule on every draw: the box has a saved free place but does not follow (unticked, Full view,
+            // TV off screen, plugin reloaded): put it back. ImGui applies the size one frame later, so skip ApplyBoxSize now.
+            bool restoredNow = false;
+            if (cfg.LyricsFreePos is { } freePos && !_following)
+            {
+                Vector2 oneLine = BoxSize(false);
+                ImGui.SetWindowPos(freePos);
+                ImGui.SetWindowSize(oneLine);
+                cfg.LyricsFreePos = null;
+                cfg.Save();
+                _appliedView = 0;
+                _appliedSize = oneLine;
+                restoredNow = true;
+            }
+
+            Vector2 followPos = default, followSize = default;
+            float followScale = 1f;
+            if (_following)
+            {
+                Vector2 oneLine = BoxSize(false);
+                float tvWidth = _followMax.X - _followMin.X;
+                followScale = Math.Clamp(tvWidth / Math.Max(1f, oneLine.X), 0.4f, 2f);
+                followSize = new Vector2(tvWidth, MathF.Round(oneLine.Y * followScale));
+                followPos = new Vector2(_followMin.X, _followMax.Y - followSize.Y);
+                if (cfg.LyricsFreePos == null)
+                {
+                    cfg.LyricsFreePos = ImGui.GetWindowPos(); // where the box was before it started to follow
+                    cfg.Save();
+                }
+                ImGui.SetWindowPos(followPos);
+                ImGui.SetWindowSize(followSize);
+            }
+
+            if (!restoredNow) ApplyBoxSize(cfg, _following);
+
+            Vector2 winPos = _following ? followPos : ImGui.GetWindowPos();
+            Vector2 winSize = _following ? followSize : ImGui.GetWindowSize();
             var drawList = ImGui.GetWindowDrawList();
 
             if (!locked && showControls)
@@ -304,7 +357,11 @@ namespace XivMediaPlayer.Windows
             if (cfg.LyricsFullView)
                 DrawFullView(drawList, winPos, winSize, lyrics, cfg, hovered && !locked, showControls);
             else
+            {
+                if (_following) ImGui.SetWindowFontScale(followScale);
                 DrawOneLine(drawList, winPos, winSize, lyrics, cfg);
+                ImGui.SetWindowFontScale(1f);
+            }
 
             if (showControls)
             {
@@ -817,7 +874,7 @@ namespace XivMediaPlayer.Windows
         /// Switching view (or changing the size in Settings) sets the box to that view's size, keeping its bottom
         /// edge and its middle where they were. Dragging the corner saves the new size for the current view.
         /// </summary>
-        private void ApplyBoxSize(XivMediaPlayer.Configuration cfg)
+        private void ApplyBoxSize(XivMediaPlayer.Configuration cfg, bool following)
         {
             // One line default height: controls on top + lyric line + translation line + padding.
             float controls, lyricH, transH;
@@ -825,6 +882,10 @@ namespace XivMediaPlayer.Windows
             using (PushFont(_lyricFont)) lyricH = ImGui.GetTextLineHeight();
             using (PushFont(_translationFont)) transH = ImGui.GetTextLineHeight();
             _oneLineDefaultHeight = controls + (lyricH * 1.15f) + transH + 26f;
+
+            // Following: the code sets the place and size every frame. Moving or saving here would store the followed
+            // size as if the user had dragged the corner.
+            if (following) return;
 
             bool full = cfg.LyricsFullView;
             int view = full ? 1 : 0;

@@ -207,6 +207,12 @@ namespace XivMediaPlayer
         /// <summary>Lyrics box size in the Full lyrics view. (0, 0) = default (560 × 620).</summary>
         public System.Numerics.Vector2 LyricsFullSize { get; set; } = System.Numerics.Vector2.Zero;
 
+        /// <summary>One line box follows the TV: it sits on the TV's bottom edge, as wide as the TV, and scales with it.</summary>
+        public bool LyricsFollowTv { get; set; } = false;
+
+        /// <summary>The box's own place, saved exactly while it follows the TV (null otherwise). Put back when following ends.</summary>
+        public System.Numerics.Vector2? LyricsFreePos { get; set; } = null;
+
         public bool EnableWanderersCampfireFix { get; set; } = false;
 
         public bool EnableUiCulling { get; set; } = true;

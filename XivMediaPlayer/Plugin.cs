@@ -563,6 +563,41 @@ namespace XivMediaPlayer
 
         // Current room TV state
         public Networking.Models.TvPlacement? CurrentTvPlacement { get; internal set; }
+
+        /// <summary>
+        /// The current TV's screen rectangle, cut to the game window (for the subtitle box that follows the TV).
+        /// False when there is no TV, a corner is behind the camera, or less than 120 px of it is inside the window.
+        /// </summary>
+        internal bool TryGetCurrentTvScreenRect(out System.Numerics.Vector2 min, out System.Numerics.Vector2 max)
+        {
+            min = max = System.Numerics.Vector2.Zero;
+            var tv = CurrentTvPlacement;
+            if (tv == null) return false;
+            try
+            {
+                var (tl, tr, br, bl) = ResolveTvRenderTransform(tv).Corners;
+                var lo = new System.Numerics.Vector2(float.MaxValue);
+                var hi = new System.Numerics.Vector2(float.MinValue);
+                foreach (var corner in new[] { tl, tr, br, bl })
+                {
+                    // The three-argument call is true for every point in front of the camera, also outside the window.
+                    if (!_gameGui.WorldToScreen(corner, out var screen, out _)) return false;
+                    lo = System.Numerics.Vector2.Min(lo, screen);
+                    hi = System.Numerics.Vector2.Max(hi, screen);
+                }
+                var viewport = ImGui.GetMainViewport();
+                lo = System.Numerics.Vector2.Max(lo, viewport.Pos);
+                hi = System.Numerics.Vector2.Min(hi, viewport.Pos + viewport.Size);
+                if (hi.X - lo.X < 120f || hi.Y <= lo.Y) return false;
+                min = lo;
+                max = hi;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
         internal IReadOnlyList<Networking.Models.TvPlacement> RoomTvPlacements => _roomTvPlacements;
         private readonly List<Networking.Models.TvPlacement> _roomTvPlacements = new();
         internal Networking.Models.RoomVenueSettings? RoomVenueSettings => _roomVenueSettings;
