@@ -175,6 +175,11 @@ namespace XivMediaPlayer
         private readonly ConcurrentQueue<Action> _frameworkActions = new();
         private DateTime? _deferredBgmRestoreTime = null;
         private bool _killRestartQueued;
+        // The start time the last Refresh restart used and the load it started (framework thread only). A second Refresh
+        // while that load is still starting has no ActiveStream yet and would otherwise start at 0:00.
+        private int _restartStartTimeMs;
+        private int _restartLoadGeneration;
+        private bool _restartRemembered;
         private int _translationRevision;
         private bool _translationServerErrorNotified;
 
@@ -2098,12 +2103,12 @@ namespace XivMediaPlayer
             await Task.Delay(100).ConfigureAwait(false);
         }
 
-        /// <summary>
-        /// Retries playback when media loaded but VLC did not start playing automatically.
-        /// </summary>
         /// <summary>The load whose "ended video left alone" line is already in the sync log.</summary>
         private int _endedLeftLogGeneration = -1;
 
+        /// <summary>
+        /// Retries playback when media loaded but VLC did not start playing automatically.
+        /// </summary>
         private void TryEnsurePlaybackStarted(bool force = false)
         {
             if (_disposed || _isIntentionallyPaused || _isResolvingMedia || !_streamWasPlaying)
@@ -6902,6 +6907,7 @@ namespace XivMediaPlayer
         /// </summary>
         public void RequestKillAndRestart()
         {
+            if (_killRestartQueued) return; // a restart is already waiting for the framework thread
             UpdateWatchHistory();
             _killRestartQueued = true;
             EnqueueFrameworkAction(() =>
@@ -6919,6 +6925,10 @@ namespace XivMediaPlayer
             string savedUrl = _lastStreamURL;
             var activeStream = _mediaManager?.ActiveStream;
             int savedTimeMs = (!_lastStreamIsLive && activeStream != null) ? (int)activeStream.Time : 0;
+            // The previous restart's load is still starting (no stream yet, same load): keep its place, not 0:00.
+            if (activeStream == null && !_lastStreamIsLive && _restartRemembered
+                && Volatile.Read(ref _mediaLoadGeneration) == _restartLoadGeneration)
+                savedTimeMs = _restartStartTimeMs;
             // The new manager takes its volume from the config, which knows neither Mute nor the window's slider.
             float? savedVolume = _mediaManager?.LiveStreamVolume;
 
@@ -6947,7 +6957,13 @@ namespace XivMediaPlayer
             if (!string.IsNullOrEmpty(savedUrl) && _playerObject != null)
             {
                 PrintVerbose("[Media Player] Resuming playback...");
+                int generationBefore = Volatile.Read(ref _mediaLoadGeneration);
                 PlayRouted(savedUrl, CurrentAudioSource, savedTimeMs, shareToRoom: false);
+                // Only a load that really started raises the number; a refused one (Safe Mode, disposed) leaves nothing to keep.
+                int generationAfter = Volatile.Read(ref _mediaLoadGeneration);
+                _restartRemembered = generationAfter != generationBefore;
+                _restartStartTimeMs = savedTimeMs;
+                _restartLoadGeneration = generationAfter;
                 AlignReloadWithRoom(savedUrl);
             }
             else

@@ -9,6 +9,7 @@ Write the changes under `## <version>` before tagging a release. The release use
 - Room sync: a friend's video that just ended no longer starts again from the beginning while waiting for the host
 - Video window: Refresh now also restarts the player, and works on a locked TV (it only reloads your own video). Kill is replaced by Clear: it stops the video and clears the playlist for everyone. Copy link works on a locked TV
 - Diagnostics: `/media uisnap` also measures the edge around things in front of the TV
+- Refresh: pressing it again while the video is loading keeps your place.
 
 ## 0.1.8.7
 - Fixed: after a video ends, Loop, the queue or the room's stop now follow about 3 s after the picture stops (it was about 9 s)
