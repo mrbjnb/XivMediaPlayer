@@ -9,7 +9,7 @@
 - Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing). 0.1.8.8 adds BiniLyrics and uploaded captions as sources for YouTube Music links (not tested).
 
 ## What is left
-- TASK006 (0.1.8.8): implemented locally (6 parts); GitHub build, code review and in-game test pending. Includes the jump tests not done in 0.1.8.7.
+- TASK006 (0.1.8.8): implemented locally (6 parts); code review approved, fix round added; GitHub build and in-game test pending. Includes the jump tests not done in 0.1.8.7.
 - TASK005 (0.1.8.7): tested in the game (start, drift, pause, end); jump landing not tested, carried into TASK006.
 - TASK004 (0.1.8.6): tested once in the game; follow-ups in TASK005.
 - TASK003 (0.1.8.5): released as testing_0.1.8.5 and tested once in the game; the follow-ups (end of video, skip back, sync log) are in TASK004.

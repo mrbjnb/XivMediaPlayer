@@ -6,8 +6,8 @@
 
 ## For the human
 - Goal: six small parts on top of 0.1.8.7: remove a command that did nothing, let the One line subtitle box follow the TV, add two lyric sources for YouTube Music links, stop a video that ended from starting again, give the video window a real Refresh and a Clear button, and measure the edge around things in front of the TV.
-- Works: all six parts are written locally as separate commits (not compiled, not pushed, not tested).
-- Blocked: your OK to push `test/room-sync` (starts the dev build; it must show 0 errors and at most 413 warnings), then the code review and the in-game test.
+- Works: all six parts are written locally as separate commits, the code review is approved and a fix round is added (not compiled, not pushed, not tested).
+- Blocked: your OK to push `test/room-sync` (starts the dev build; it must show 0 errors and at most 413 warnings), then the in-game test.
 - Next decision: push, later the tag `testing_0.1.8.8`.
 
 ## Original Request (summarised)
@@ -23,7 +23,7 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 60% (implemented; GitHub build, code review and in-game test pending)
+**Overall Status:** In Progress - 70% (implemented; code review approved, fix round added; GitHub build and in-game test pending)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -34,7 +34,8 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 | 6.4 | Part 5: ended video not restarted | Implemented | 2026-12-21 | Not compiled |
 | 6.5 | Part 6: Refresh and Clear | Implemented | 2026-12-21 | Not compiled |
 | 6.6 | Part 2: finer UI snapshot | Implemented | 2026-12-21 | Not compiled; diagnostic only |
-| 6.7 | GitHub build, code review, push, tag | Not Started | 2026-12-21 | Ask before push and tag |
+| 6.7 | Code review, fix round (second Refresh keeps its place) | Implemented | 2026-12-21 | Review approved; not compiled |
+| 6.8a | GitHub build, push, tag | Not Started | 2026-12-21 | Ask before push and tag |
 | 6.8 | In-game test (table below) | Not Started | 2026-12-21 | |
 
 ## Test table
@@ -60,3 +61,7 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 ### 2026-12-21
 - Built Parts 1, 3, 4, 5, 6, 2 as six commits, plus this memory bank commit. Nothing compiled, pushed or tested. Implemented only; code review and in-game test are not done.
 - Checked in code and Dalamud source (not in the game): `WorldToScreen` with three arguments returns true for every point in front of the camera; `igSetWindowFontScale` is exported by cimgui in Dalamud 15.0.4.3. Not verified: the window font scale on fonts pushed with `PushFont`, the lrc.red terms of use, the BiniLyrics reply format in the field.
+
+### 2026-12-21 (code review round 5)
+- Code review approved with small notes. Fix round added as one commit: a second Refresh while the first reload still loads no longer starts the video at 0:00 (the restart remembers its start time and load number, only when the load number really changed; a queued restart is not queued twice). The stray doc comment above the ended-video log field is fixed. Not compiled, not tested.
+- Test: alone, mid-video, press Refresh twice about 1 s apart: the video comes back at the same place; then play another video: it starts at its own beginning.

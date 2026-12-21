@@ -1,7 +1,7 @@
 # Active Context
 
 ## For the human
-- Working on: 0.1.8.8 (TASK006) on top of 0.1.8.7 (TASK005, tested in the game). Six part commits and this memory bank commit are written locally; nothing compiled, pushed or tested.
+- Working on: 0.1.8.8 (TASK006) on top of 0.1.8.7 (TASK005, tested in the game). Six part commits, a review fix commit and memory bank commits are written locally; code review approved; nothing compiled, pushed or tested.
 - Works now: testing release 0.1.8.4 (links load, pausing and the loading icon work).
 - Blocked / waiting on: the push of `test/room-sync` (it starts the dev build on GitHub).
 - Next decision you need to make: push, then after the build and a code review, the tag `testing_0.1.8.8`.
@@ -16,7 +16,7 @@
 0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name, and after the code review a friend follows a host skip near the end. `CHANGELOG.md` has the `0.1.8.5` section.
 
 ## Open tasks
-- TASK006 — in progress — implemented, GitHub build, code review and in-game test pending — [record](tasks/TASK006-version-0.1.8.8.md)
+- TASK006 — in progress — implemented, code review approved, fix round added; GitHub build and in-game test pending — [record](tasks/TASK006-version-0.1.8.8.md)
 - TASK004 — in progress — tested once in the game; follow-ups in TASK005 — [record](tasks/TASK004-version-0.1.8.6.md)
 - TASK003 — in progress — released as testing_0.1.8.5, tested once in the game; follow-ups in TASK004 — [record](tasks/TASK003-version-0.1.8.5.md)
 - TASK002 — in progress — released; only the check mark icon is not confirmed — [record](tasks/TASK002-version-0.1.8.4.md)
