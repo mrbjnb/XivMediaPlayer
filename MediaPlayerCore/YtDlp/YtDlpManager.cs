@@ -7,7 +7,6 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
-using XivMediaPlayer;
 
 namespace MediaPlayerCore.YtDlp
 {
