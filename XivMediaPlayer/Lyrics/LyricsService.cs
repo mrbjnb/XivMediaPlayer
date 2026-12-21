@@ -19,6 +19,7 @@ namespace XivMediaPlayer.Lyrics
 
     /// <summary>What the lyrics code needs to know about the playing video.</summary>
     /// <param name="IsYouTubeMusic">music.youtube.com link → lyrics sources; otherwise the subtitle box (captions).</param>
+    /// <param name="UploadedCaption">YouTube Music links: the video's default uploaded caption track (a lyrics source), or null.</param>
     internal sealed record TrackInfo(
         string Key,
         string? Title,
@@ -26,7 +27,8 @@ namespace XivMediaPlayer.Lyrics
         double? DurationSeconds,
         bool IsLive,
         string? VideoId,
-        bool IsYouTubeMusic);
+        bool IsYouTubeMusic,
+        CaptionOption? UploadedCaption = null);
 
     /// <summary>
     /// Everything the lyrics box needs for one track. Replaced as a whole (never changed in place),
@@ -302,7 +304,7 @@ namespace XivMediaPlayer.Lyrics
         private async Task<SourceLyrics?> FetchAsync(LyricsSourceKind kind, TrackInfo track, CancellationToken ct)
         {
             await Task.Yield();
-            if (track.VideoId == null && kind != LyricsSourceKind.LrcLib)
+            if (track.VideoId == null && kind != LyricsSourceKind.LrcLib && kind != LyricsSourceKind.YouTubeCaptions)
                 SubtitlesDebug.Log($"{LyricsSources.Name(kind)}: no YouTube video id in the link, skipped.");
             switch (kind)
             {
@@ -318,6 +320,17 @@ namespace XivMediaPlayer.Lyrics
                 case LyricsSourceKind.YouTubeMusic:
                     if (track.VideoId == null) return null;
                     return await YouTubeMusicLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
+                case LyricsSourceKind.BiniLyrics:
+                    if (track.VideoId == null) return null;
+                    return await BiniLyricsClient.GetAsync(track.VideoId, ct).ConfigureAwait(false);
+                case LyricsSourceKind.YouTubeCaptions:
+                    // Uploaded tracks only (no auto-generated or auto-translated), timed to this exact video.
+                    if (track.UploadedCaption == null)
+                    {
+                        SubtitlesDebug.Log("YouTube captions: this video has no uploaded caption track (or the caption lists are empty), skipped.");
+                        return null;
+                    }
+                    return await YouTubeCaptions.GetAsync(track.UploadedCaption.Url, ct).ConfigureAwait(false);
                 case LyricsSourceKind.LrcLib:
                     return await FindOnLrcLibAsync(track, ct).ConfigureAwait(false);
                 default:

@@ -16,6 +16,7 @@ namespace XivMediaPlayer.Lyrics
         LrcLib = 4,
         BetterLyrics = 5, // added after the others, so saved choices keep their meaning
         BetterLyricsQq = 6, // QQ Music through Better Lyrics' /qq/getLyrics (2026-12-11)
+        BiniLyrics = 7, // lrc.red (appended: saved values keep their meaning)
     }
 
     /// <summary>One piece of a credit line: text, optionally a link opened on click.</summary>
@@ -46,20 +47,23 @@ namespace XivMediaPlayer.Lyrics
     {
         /// <summary>
         /// Order Auto tries the lyrics sources in (YouTube Music links only): Better Lyrics first (15:32), then Unison,
-        /// YouTube Music's own lyrics, LRCLib. YouTube captions are not a lyrics source any more: they have their own
-        /// dropdown on normal YouTube links (16:12–16:21).
+        /// BiniLyrics, YouTube Music's own lyrics, LRCLib, and last the video's uploaded YouTube captions (timed to this
+        /// exact video). Auto takes the first timed result, else the first with any text, so timed captions win over
+        /// lyrics without timing. On normal YouTube links captions also have their own dropdown (16:12–16:21).
         /// </summary>
         public static readonly LyricsSourceKind[] AutoOrder =
         {
             LyricsSourceKind.BetterLyrics,
             LyricsSourceKind.BetterLyricsQq,
             LyricsSourceKind.Unison,
+            LyricsSourceKind.BiniLyrics,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
+            LyricsSourceKind.YouTubeCaptions,
         };
 
         /// <summary>Labels, indexed by <see cref="LyricsSourceKind"/>.</summary>
-        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics", "QQ Music (Better Lyrics)" };
+        public static readonly string[] Names = { "Auto", "Unison", "YouTube captions", "YouTube Music lyrics", "LRCLib", "Better Lyrics", "QQ Music (Better Lyrics)", "BiniLyrics" };
 
         /// <summary>Order of the Source dropdown (YouTube Music links): Auto, then the same order Auto tries.</summary>
         public static readonly LyricsSourceKind[] DropdownOrder =
@@ -68,13 +72,15 @@ namespace XivMediaPlayer.Lyrics
             LyricsSourceKind.BetterLyrics,
             LyricsSourceKind.BetterLyricsQq,
             LyricsSourceKind.Unison,
+            LyricsSourceKind.BiniLyrics,
             LyricsSourceKind.YouTubeMusic,
             LyricsSourceKind.LrcLib,
+            LyricsSourceKind.YouTubeCaptions,
         };
 
-        /// <summary>Saved choice → source; YouTube captions (no longer a lyrics source) and unknown values → Auto.</summary>
+        /// <summary>Saved choice → source; unknown values → Auto.</summary>
         public static LyricsSourceKind FromConfig(int value) =>
-            value >= 0 && value < Names.Length && value != (int)LyricsSourceKind.YouTubeCaptions ? (LyricsSourceKind)value : LyricsSourceKind.Auto;
+            value >= 0 && value < Names.Length ? (LyricsSourceKind)value : LyricsSourceKind.Auto;
 
         /// <summary>True for music.youtube.com links: those get the lyrics box, every other link the subtitle box.</summary>
         public static bool IsYouTubeMusicLink(string? url) =>

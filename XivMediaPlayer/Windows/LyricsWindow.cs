@@ -166,7 +166,8 @@ namespace XivMediaPlayer.Windows
             }
             string target = string.IsNullOrWhiteSpace(cfg.LyricsTranslateTo) ? "en" : cfg.LyricsTranslateTo.Trim();
             _isYouTubeMusic = LyricsSources.IsYouTubeMusicLink(_plugin.LastStreamURL);
-            if (!_isYouTubeMusic) RefreshCaptionOptions(key, target);
+            // Also on YouTube Music links: their uploaded caption track is a lyrics source.
+            RefreshCaptionOptions(key, target);
 
             long durationMs = key.Length > 0 ? _plugin.GetPlaybackDurationMs() : 0;
             var track = new TrackInfo(
@@ -176,7 +177,11 @@ namespace XivMediaPlayer.Windows
                 durationMs > 0 ? durationMs / 1000.0 : null,
                 _plugin.IsCurrentStreamLive,
                 LyricsSources.YouTubeVideoId(_plugin.LastStreamURL),
-                _isYouTubeMusic);
+                _isYouTubeMusic,
+                _isYouTubeMusic && _captionIndex >= 0 && _captionIndex < _captionOptions.Count
+                    && _captionOptions[_captionIndex].Kind == CaptionKind.Uploaded
+                        ? _captionOptions[_captionIndex]
+                        : null);
             CaptionOption? caption = !_isYouTubeMusic && _captionIndex >= 0 && _captionIndex < _captionOptions.Count
                 ? _captionOptions[_captionIndex]
                 : null;

@@ -62,6 +62,7 @@ https://raw.githubusercontent.com/mrbjnb/XivMediaPlayer/refs/heads/main/repo.jso
 - Better Lyrics API: https://docs.betterlyrics.org
 - Unison: https://unison.betterlyrics.org
 - Braccato: https://github.com/better-lyrics/braccato
+- BiniLyrics: https://lrc.red
 - LRCLib: https://lrclib.net
 - YouTube Music: https://music.youtube.com
 - Google Translate: https://translate.google.com
