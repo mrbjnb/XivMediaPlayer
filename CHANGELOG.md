@@ -7,6 +7,7 @@ Write the changes under `## <version>` before tagging a release. The release use
 - Subtitles: the One line box can follow the TV (Settings → Subtitles → Follow the TV): it sits on the TV's bottom edge, as wide as the TV, and scales with it
 - Lyrics: two more sources for YouTube Music links: BiniLyrics (lrc.red) and the video's uploaded YouTube captions
 - Room sync: a friend's video that just ended no longer starts again from the beginning while waiting for the host
+- Video window: Refresh now also restarts the player, and works on a locked TV (it only reloads your own video). Kill is replaced by Clear: it stops the video and clears the playlist for everyone. Copy link works on a locked TV
 
 ## 0.1.8.7
 - Fixed: after a video ends, Loop, the queue or the room's stop now follow about 3 s after the picture stops (it was about 9 s)

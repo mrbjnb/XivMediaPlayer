@@ -6870,7 +6870,7 @@ namespace XivMediaPlayer
         public void RefreshCurrentMedia()
         {
             RetryRoomLoad();
-            RequestRefreshCurrentMedia();
+            RequestKillAndRestart(); // the full player restart, also for a player that has no picture
         }
 
         public void RequestRefreshCurrentMedia()
@@ -6897,14 +6897,9 @@ namespace XivMediaPlayer
         }
 
         /// <summary>
-        /// Kills the media manager and restarts it, then resumes the current media.
+        /// Kills the media manager and restarts it, then resumes the current media (Refresh).
         /// Recovers from locked-up VLC states.
         /// </summary>
-        public void KillAndRestart()
-        {
-            RequestKillAndRestart();
-        }
-
         public void RequestKillAndRestart()
         {
             UpdateWatchHistory();
@@ -6923,7 +6918,9 @@ namespace XivMediaPlayer
             // Save what we were playing
             string savedUrl = _lastStreamURL;
             var activeStream = _mediaManager?.ActiveStream;
-            int savedTimeMs = activeStream != null ? (int)activeStream.Time : 0;
+            int savedTimeMs = (!_lastStreamIsLive && activeStream != null) ? (int)activeStream.Time : 0;
+            // The new manager takes its volume from the config, which knows neither Mute nor the window's slider.
+            float? savedVolume = _mediaManager?.LiveStreamVolume;
 
             // Tear down
             _mediaManager?.Dispose();
@@ -6943,6 +6940,8 @@ namespace XivMediaPlayer
                 PrintErrorChat("[Media Player] Failed to restart media pipeline.");
                 return;
             }
+            // Only when there was a player before and there is a new one now.
+            if (savedVolume.HasValue && _mediaManager != null) _mediaManager.LiveStreamVolume = savedVolume.Value;
 
             // Resume playback
             if (!string.IsNullOrEmpty(savedUrl) && _playerObject != null)

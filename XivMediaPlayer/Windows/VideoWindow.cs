@@ -309,7 +309,9 @@ namespace XivMediaPlayer.Windows {
 
         //  Transport Controls 
         if (_plugin != null) {
-          if (!_plugin.CanControlCurrentTvPlayback()) {
+          // One value for the whole row, so BeginDisabled and EndDisabled always pair.
+          bool canControl = _plugin.CanControlCurrentTvPlayback();
+          if (!canControl) {
             ImGui.BeginDisabled();
           }
 
@@ -396,11 +398,14 @@ namespace XivMediaPlayer.Windows {
 
           ImGui.SameLine();
 
+          // Refresh and Copy link only touch this player and the clipboard: usable on a locked TV.
+          if (!canControl) ImGui.EndDisabled();
+
           // Refresh
           if (ImGui.Button(L("Refresh"), new Vector2(56, btnH))) {
             _plugin.RefreshCurrentMedia();
           }
-          if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Re-resolve and replay the current media"));
+          if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Reload the video (restarts the player)"));
           ImGui.SameLine();
 
           // Copy link (fork: NhaUwU, replaces the DMCA button): copies the link that was played.
@@ -409,16 +414,18 @@ namespace XivMediaPlayer.Windows {
           }
           ImGui.SameLine();
 
-          // Kill
+          if (!canControl) ImGui.BeginDisabled();
+
+          // Clear: stops the video and clears the playlist, for everyone in a room.
           ImGui.PushStyleColor(ImGuiCol.Button, new System.Numerics.Vector4(0.7f, 0.15f, 0.15f, 1f));
           ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new System.Numerics.Vector4(0.9f, 0.2f, 0.2f, 1f));
-          if (ImGui.Button(L("Kill"), wideBtnSize)) {
-            _plugin.RequestKillAndRestart();
+          if (ImGui.Button(L("Clear"), wideBtnSize)) {
+            _plugin.Stop();
           }
           ImGui.PopStyleColor(2);
-          if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Kill the media pipeline and restart it"));
+          if (ImGui.IsItemHovered()) ImGui.SetTooltip(L("Stop the video and clear the playlist (for everyone in the room)"));
 
-          if (!_plugin.CanControlCurrentTvPlayback()) {
+          if (!canControl) {
             ImGui.EndDisabled();
           }
 
