@@ -563,8 +563,185 @@ namespace XivMediaPlayer.Diagnostics
                 }
                 sb.AppendLine("  " + _secondText);
                 foreach (var e in examples!) sb.AppendLine(e);
+                try
+                {
+                    FineSnapshot(sb, map!, rows, cols, bw, bh, rectCount, screenArea, mBb, mPre, mVig, mComp);
+                }
+                catch (Exception ex)
+                {
+                    sb.AppendLine("  UISNAP fine: error " + ex.Message);
+                }
                 DrawDiagnostics.RawBlock(sb.ToString().TrimEnd('\r', '\n'));
             }
+        }
+
+        // ---------- fine snapshot (/media uisnap) ----------
+
+        private const int FineCells = 3;      // edge cells measured
+        private const int FineSize = 64;      // pixels per side of each area
+        private const int FineStep = 2;       // pixels between two points
+        private const int FineSampleEvery = 4; // raw numbers for every 4th point of the middle row and column
+
+        /// <summary>A map character for TV pixels (not outside the TV, not room light, not "in front of the TV").</summary>
+        private static bool IsTvChar(char ch) => ch != '\0' && ch != ' ' && ch != '#' && !(ch >= '0' && ch <= '9');
+
+        /// <summary>
+        /// Second block of "/media uisnap": up to 3 edge cells (a '#' next to a TV cell) nearest the box centre, each as a
+        /// 64x64 px area sampled every 2 px (32x32 characters) with the legend above plus 'o' = in front of the TV but the
+        /// composite alpha is over 0.02. For every 4th point of the middle row and column the raw numbers.
+        /// Uses the same textures and the same UI rule as the grid; the depth copy is 1/4 resolution, so a depth edge
+        /// is blocky (one depth texel covers 4+ px). Diagnostic only, the shader is not touched.
+        /// </summary>
+        private static unsafe void FineSnapshot(StringBuilder sb, char[,] map, int rows, int cols, float bw, float bh,
+            int rectCount, float screenArea, in Mapped mBb, in Mapped mPre, in Mapped mVig, in Mapped mComp)
+        {
+            float centreX = (_bbMinX + _bbMaxX) * 0.5f, centreY = (_bbMinY + _bbMaxY) * 0.5f;
+            var edges = new List<(float Dist, int R, int C)>();
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    if (map[r, c] != '#') continue;
+                    bool next = false;
+                    for (int dr = -1; dr <= 1 && !next; dr++)
+                        for (int dc = -1; dc <= 1 && !next; dc++)
+                        {
+                            int rr = r + dr, cc = c + dc;
+                            if ((dr == 0 && dc == 0) || rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+                            next = IsTvChar(map[rr, cc]);
+                        }
+                    if (!next) continue;
+                    float px = _bbMinX + (c + 0.5f) * bw / cols, py = _bbMinY + (r + 0.5f) * bh / rows;
+                    edges.Add(((px - centreX) * (px - centreX) + (py - centreY) * (py - centreY), r, c));
+                }
+            }
+            edges.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+
+            int points = FineSize / FineStep;
+            sb.AppendLine($"  UISNAP fine: {Math.Min(FineCells, edges.Count)} edge cell(s) of {edges.Count}; each {FineSize}x{FineSize} px, one character per {FineStep} px; legend as above plus 'o' = in front of the TV but composite alpha > 0.02; the depth picture is 1/4 resolution ({_depth!.DepthWidth}x{_depth!.DepthHeight}), so a depth edge is blocky");
+            if (edges.Count == 0) { sb.AppendLine("  (no cell with something in front of the TV next to the TV picture)"); return; }
+
+            for (int k = 0; k < Math.Min(FineCells, edges.Count); k++)
+            {
+                var (_, er, ec) = edges[k];
+                float cx = _bbMinX + (ec + 0.5f) * bw / cols, cy = _bbMinY + (er + 0.5f) * bh / rows;
+                float x0 = cx - FineSize * 0.5f, y0 = cy - FineSize * 0.5f;
+                sb.AppendLine($"  fine {k + 1}: edge cell {ec},{er} centre {cx:F0},{cy:F0}, area from {x0:F0},{y0:F0}");
+                var raw = new List<string>();
+                for (int j = 0; j < points; j++)
+                {
+                    sb.Append("  |");
+                    for (int i = 0; i < points; i++)
+                    {
+                        float px = x0 + i * FineStep + FineStep * 0.5f, py = y0 + j * FineStep + FineStep * 0.5f;
+                        char ch = FinePoint(px, py, rectCount, screenArea, mBb, mPre, mVig, mComp, out string? line);
+                        sb.Append(ch);
+                        bool onMiddle = (j == points / 2 && i % FineSampleEvery == 0) || (i == points / 2 && j % FineSampleEvery == 0);
+                        if (onMiddle && line != null)
+                            raw.Add($"    '{ch}' at {px:F0},{py:F0}: {line}");
+                    }
+                    sb.AppendLine("|");
+                }
+                foreach (string line in raw) sb.AppendLine(line);
+            }
+        }
+
+        /// <summary>One point of the fine snapshot: map character and (when the point is on or in front of the TV) the raw numbers.</summary>
+        private static char FinePoint(float px, float py, int rectCount, float screenArea,
+            in Mapped mBb, in Mapped mPre, in Mapped mVig, in Mapped mComp, out string? line)
+        {
+            line = null;
+            float u = px / _screenW, v = py / _screenH;
+            float fovDist = 1f / MathF.Tan(_fovY * 0.5f);
+            Vector3 tvRight = _c3TR - _c3TL;
+            Vector3 tvDown = _c3BL - _c3TL;
+            Vector3 tvNormal = Vector3.Normalize(Vector3.Cross(tvDown, tvRight));
+
+            float ndcX = u * 2f - 1f, ndcY = -(v * 2f - 1f);
+            Vector3 rayDir = Vector3.Normalize(ndcX * _aspect * _camRight + ndcY * _camUp - fovDist * _camFwd);
+            float denom = Vector3.Dot(tvNormal, rayDir);
+            float t = -1f;
+            bool isInside = false;
+            if (MathF.Abs(denom) > 1e-6f)
+            {
+                t = Vector3.Dot(_c3TL - _camPos, tvNormal) / denom;
+                Vector3 hit = _camPos + rayDir * t - _c3TL;
+                float tu = Vector3.Dot(hit, tvRight) / Vector3.Dot(tvRight, tvRight);
+                float tv = Vector3.Dot(hit, tvDown) / Vector3.Dot(tvDown, tvDown);
+                isInside = t > 0f && tu >= 0f && tu <= 1f && tv >= 0f && tv <= 1f;
+            }
+            if (!isInside)
+            {
+                int n = 0, lit = 0, o2 = 0, o5 = 0, nc = 0; double s = 0, l = 0; float m = 0;
+                return GlowSample(mBb, mComp, px, py, ref n, ref lit, ref o2, ref o5, ref nc, ref s, ref l, ref m);
+            }
+
+            float scaleX = _renderW > 0 ? _renderW / _screenW : 1f;
+            float scaleY = _renderH > 0 ? _renderH / _screenH : 1f;
+            var depth = _depth!;
+            float gameDepth = depth.GetDepthAt((int)(u * scaleX * depth.DepthWidth), (int)(v * scaleY * depth.DepthHeight));
+            float viewZ = Vector3.Dot(rayDir * t, -_camFwd);
+            float exactDepth = viewZ > 0f ? Sat(_near * (_far - viewZ) / (viewZ * (_far - _near))) : 0f;
+
+            Read(Bb, mBb, px, py, out var bb);
+            bool gotComp = Read(Comp, mComp, px, py, out var comp);
+            Vector4 pre = default, vig = default;
+            bool gotPre = mPre.Ok && Read(Pre, mPre, px, py, out pre);
+            if (mVig.Ok) Read(Vig, mVig, px, py, out vig);
+
+            bool hidden = gameDepth > exactDepth + 0.0001f;
+
+            // Same rule as the grid.
+            bool insideUi = rectCount == 0;
+            bool inWindow = false;
+            for (int i = 0; i < rectCount; i++)
+            {
+                var rc = _rects[i];
+                if (px >= rc.X && px <= rc.X + rc.W && py >= rc.Y && py <= rc.Y + rc.H)
+                {
+                    insideUi = true;
+                    if ((float)rc.W * rc.H < FullScreenShare * screenArea) inWindow = true;
+                }
+            }
+            float bbA = bb.W;
+            float d = gotPre ? MaxAbs3(bb, new Vector3(pre.X, pre.Y, pre.Z)) : 0f;
+            var trueBg = new Vector3(Sat(pre.X - vig.X), Sat(pre.Y - vig.Y), Sat(pre.Z - vig.Z));
+            float d2 = gotPre ? MaxAbs3(bb, trueBg) : 0f;
+            float ad = gotPre ? MathF.Abs(bbA - pre.W) : 0f;
+            bool sky = gameDepth < 0.00001f;
+            float wt = Sat((bbA - 0.05f) / (0.12f - 0.05f));
+            float uiWeight = wt * wt * (3f - 2f * wt);
+            if (insideUi && !inWindow && rectCount != 0)
+            {
+                float nt = Sat((bbA - NameGlowLow) / (NameGlowHigh - NameGlowLow));
+                uiWeight *= nt * nt * (3f - 2f * nt);
+            }
+            float trueAlpha = 0f;
+            char cause = ' ';
+            if (insideUi)
+            {
+                if (gotPre)
+                {
+                    trueAlpha = bbA;
+                    if (sky && d < 0.02f) trueAlpha = 0f;
+                    if (trueAlpha > 0.01f)
+                    {
+                        float est = Sat(d2 * 1.5f);
+                        if (sky) { trueAlpha = _useDiffFallback ? (d2 > 0.02f ? est : 0f) : bbA; cause = 's'; }
+                        else { trueAlpha = Sat(MathF.Max(est, ad)); cause = est >= ad ? 'c' : 'a'; }
+                    }
+                    else trueAlpha = 0f;
+                }
+                else { trueAlpha = bbA; cause = 'a'; }
+            }
+
+            line = string.Create(CultureInfo.InvariantCulture,
+                $"bb=({bb.X:F3},{bb.Y:F3},{bb.Z:F3},a{bb.W:F3}) preUI=({pre.X:F3},{pre.Y:F3},{pre.Z:F3},a{pre.W:F3}) comp=({comp.X:F3},{comp.Y:F3},{comp.Z:F3},a{comp.W:F3}){(gotComp ? "" : " (none)")} depth={gameDepth:F6} tv={exactDepth:F6} -> UI {trueAlpha:F2} weight {uiWeight:F2}{(hidden ? " (in front of the TV)" : "")}");
+
+            if (hidden) return gotComp && comp.W > 0.02f ? 'o' : '#';
+            char ch = trueAlpha * uiWeight > 0.1f ? cause : '.';
+            if (ch == ' ') ch = '?';
+            return inWindow ? char.ToUpperInvariant(ch) : ch;
         }
 
         private static char GlowSample(in Mapped mBb, in Mapped mComp, float px, float py,
