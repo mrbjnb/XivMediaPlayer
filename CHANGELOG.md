@@ -4,6 +4,7 @@ Write the changes under `## <version>` before tagging a release. The release use
 
 ## 0.1.8.9
 - Fixed: the subtitle box that follows the TV stays steady: it no longer shakes against the TV, the text no longer changes size all the time and is no longer cut while the box moves
+- Translation: with Google chosen, YouTube Music songs are translated by Unison first, and Google gets only the lines Unison did not answer. After Google's "429 Too Many Requests" the plugin leaves Google alone for at least 10 minutes and then tries the song once more. A new song can still stay untranslated while both refuse
 
 ## 0.1.8.8
 - Removed: the /xmpupdate command; it did not update anything

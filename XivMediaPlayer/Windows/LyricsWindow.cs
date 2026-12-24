@@ -160,7 +160,11 @@ namespace XivMediaPlayer.Windows
         {
             var cfg = _plugin.Config;
             SubtitlesDebug.Enabled = cfg.SubtitlesDebugLog;
-            if (!cfg.LyricsEnabled) return;
+            if (!cfg.LyricsEnabled)
+            {
+                _service.CancelTranslation();
+                return;
+            }
 
             string key = TrackKey;
             if (SubtitlesDebug.Enabled && key != _debugLoggedKey)
@@ -684,8 +688,13 @@ namespace XivMediaPlayer.Windows
             if (!string.IsNullOrEmpty(lyrics.TranslationMessage)) status += "  |  " + lyrics.TranslationMessage;
             var grey = new Vector4(0.85f, 0.85f, 0.85f, 1f);
             ImGui.TextColored(grey, status);
-            if (lyrics.Status == LyricsStatus.Found && lyrics.Credits.Count > 0)
-                DrawCredits(lyrics.Credits, left, grey);
+            if (lyrics.Status == LyricsStatus.Found)
+            {
+                IReadOnlyList<CreditPart> credits = lyrics.Credits;
+                if (lyrics.TranslationCredit != null && cfg.GetLyricsDisplayMode() != DisplayOriginalOnly)
+                    credits = credits.Append(lyrics.TranslationCredit).ToList();
+                if (credits.Count > 0) DrawCredits(credits, left, grey);
+            }
 
             // Row 2: [Source or captions ▾] [One line | Full transcript] [Show ▾] [Translate to ▾] [Auto-scroll] [Retry] [Lock] [Settings]
             // Each item moves to the next line when the box is too narrow for it (fork: NhaUwU).

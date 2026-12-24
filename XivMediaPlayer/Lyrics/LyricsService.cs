@@ -60,6 +60,8 @@ namespace XivMediaPlayer.Lyrics
         public string? TranslationLanguage { get; init; }
         public IReadOnlyList<string?>? Translations { get; init; }
         public string TranslationMessage { get; init; } = string.Empty;
+        /// <summary>Who translated, when it is to be credited ("Translation: Unison"), or null.</summary>
+        public CreditPart? TranslationCredit { get; init; }
     }
 
     /// <summary>
@@ -173,8 +175,21 @@ namespace XivMediaPlayer.Lyrics
                 var tcts = new CancellationTokenSource();
                 _translateCts = tcts;
                 int generation = _generation;
-                _ = Task.Run(() => TranslateAsync(cur, generation, targetLanguage, translation, tcts.Token));
+                bool useUnison = track.IsYouTubeMusic;
+                _ = Task.Run(() => TranslateAsync(cur, generation, targetLanguage, translation, useUnison, tcts.Token));
             }
+            else if (!wantTranslation)
+            {
+                CancelTranslation();
+            }
+        }
+
+        /// <summary>Translation switched off: stop the running request and the waiting retry.</summary>
+        public void CancelTranslation()
+        {
+            _translationRequestedFor = string.Empty;
+            _translateCts?.Cancel();
+            _translateCts = null;
         }
 
         /// <summary>Search again for the current track (the "Retry" button).</summary>
@@ -388,17 +403,23 @@ namespace XivMediaPlayer.Lyrics
             };
         }
 
-        private async Task TranslateAsync(TrackLyrics found, int generation, string targetLanguage, TranslationSettings translation, CancellationToken ct)
+        private async Task TranslateAsync(TrackLyrics found, int generation, string targetLanguage, TranslationSettings translation,
+            bool useUnison, CancellationToken ct)
         {
             try
             {
                 var texts = found.Lines.Select(l => l.Text).ToList();
                 SubtitlesDebug.Log($"Translation: {translation.Service} → {targetLanguage}, {texts.Count(x => x.Trim().Length > 0)} lines, "
                     + $"key {(translation.Service == TranslationService.Google ? "not needed" : translation.ApiKey.Length > 0 ? "set" : "MISSING")}.");
-                string?[] translated = await LyricsTranslator.TranslateAsync(texts, targetLanguage, translation, ct).ConfigureAwait(false);
-                SubtitlesDebug.Log($"Translation: done, {translated.Count(x => !string.IsNullOrEmpty(x))} lines translated "
-                    + "(lines already in that language stay untranslated).");
-                Publish(generation, Copy(found, targetLanguage, translated, string.Empty));
+                bool refused = await TranslateOnceAsync(found, texts, generation, targetLanguage, translation, useUnison, ct)
+                    .ConfigureAwait(false);
+                if (!refused) return;
+
+                // One more try after the pause. Another song or setting cancels ct; there is no second retry.
+                // The extra second keeps a timer that fires slightly early from landing inside the pause.
+                await Task.Delay(LyricsTranslator.GooglePauseLeft + TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+                SubtitlesDebug.Log("Translation: trying again after Google's pause.");
+                await TranslateOnceAsync(found, texts, generation, targetLanguage, translation, useUnison, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -410,7 +431,27 @@ namespace XivMediaPlayer.Lyrics
             }
         }
 
-        private static TrackLyrics Copy(TrackLyrics f, string? lang, IReadOnlyList<string?>? translations, string message) =>
+        /// <summary>Translates and publishes. True = Google refused or is paused.</summary>
+        private async Task<bool> TranslateOnceAsync(TrackLyrics found, IReadOnlyList<string> texts, int generation,
+            string targetLanguage, TranslationSettings translation, bool useUnison, CancellationToken ct)
+        {
+            TranslationResult result = await LyricsTranslator
+                .TranslateAsync(texts, targetLanguage, translation, useUnison, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            if (result.Error != null) _logWarning(result.Error, "[Lyrics] Translation failed.");
+            SubtitlesDebug.Log($"Translation: done, {result.Lines.Count(x => !string.IsNullOrEmpty(x))} lines translated "
+                + "(lines already in that language stay untranslated)"
+                + (result.GoogleRefused ? ", Google is refusing or paused." : "."));
+            string message = result.GoogleRefused ? "Google is refusing translations for now"
+                : result.Error != null ? "Translation failed: " + result.Error.Message
+                : string.Empty;
+            Publish(generation, Copy(found, targetLanguage, result.Lines, message,
+                result.UsedUnison ? new CreditPart("Translation: Unison", "https://unison.betterlyrics.org") : null));
+            return result.GoogleRefused;
+        }
+
+        private static TrackLyrics Copy(TrackLyrics f, string? lang, IReadOnlyList<string?>? translations, string message,
+            CreditPart? credit = null) =>
             new(f.Key, f.Status, f.Message)
             {
                 Lines = f.Lines,
@@ -421,6 +462,7 @@ namespace XivMediaPlayer.Lyrics
                 TranslationLanguage = lang,
                 Translations = translations,
                 TranslationMessage = message,
+                TranslationCredit = credit,
             };
 
         /// <summary>Only publish if nothing changed since the request (same track, same source, no retry).</summary>

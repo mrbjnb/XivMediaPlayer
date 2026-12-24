@@ -60,7 +60,7 @@ https://raw.githubusercontent.com/mrbjnb/XivMediaPlayer/refs/heads/main/repo.jso
 - VRCVideoCacher browser extension: https://github.com/clienthax/VRCVideoCacherBrowserExtension
 - Better Lyrics: https://github.com/better-lyrics/better-lyrics
 - Better Lyrics API: https://docs.betterlyrics.org
-- Unison: https://unison.betterlyrics.org
+- Unison (lyrics, and translation of YouTube Music lyrics): https://unison.betterlyrics.org
 - Braccato: https://github.com/better-lyrics/braccato
 - BiniLyrics: https://lrc.red
 - LRCLib: https://lrclib.net

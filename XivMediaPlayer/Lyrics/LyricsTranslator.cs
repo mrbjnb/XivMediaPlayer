@@ -3,7 +3,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -29,10 +31,22 @@ namespace XivMediaPlayer.Lyrics
     }
 
     /// <summary>
+    /// What one translation request gave. <see cref="Lines"/> has the same length as the input; an entry is null when
+    /// the line is empty, already in the target language, or not translated.
+    /// </summary>
+    /// <param name="UsedUnison">At least one of the translated lines came from Unison.</param>
+    /// <param name="GoogleRefused">Google answered 429, or is left alone after one: lines may be missing.</param>
+    /// <param name="Error">Why Google's part failed (the other lines are kept), or null.</param>
+    internal sealed record TranslationResult(string?[] Lines, bool UsedUnison, bool GoogleRefused, Exception? Error);
+
+    /// <summary>
     /// Line-by-line lyric translation.
     /// - Google (default): Google Translate's free web endpoint (the same one Better Lyrics uses:
     ///   translate_a/single?client=gtx). Lines are joined with a separator so one request carries many
     ///   lines, like Better Lyrics does. Unofficial: it can be slowed down or changed by Google at any time.
+    ///   After a 429 nothing is sent to it for 10 minutes or longer.
+    /// - Unison (with Google chosen, YouTube Music songs only): asked first (POST /translate, no key, no video id);
+    ///   Google gets the lines Unison did not answer.
     /// - DeepL: official API with the user's own key (POST /v2/translate; Free keys end in ":fx").
     /// - Microsoft Translator: official v3.0 API with the user's own key (+ region for regional keys).
     /// </summary>
@@ -42,27 +56,38 @@ namespace XivMediaPlayer.Lyrics
         private const string Separator = "\n\n;\n\n";
         private const int MaxEncodedChunkLength = 6000;
 
+        // Unison's limits for one request (its src/config.ts).
+        private const string UnisonTranslateUrl = "https://unison.betterlyrics.org/translate";
+        private const int UnisonMaxLines = 200;
+        private const int UnisonMaxLineLength = 500;
+
+        private static readonly TimeSpan MinGooglePause = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan MaxGooglePause = TimeSpan.FromHours(1);
+        // Environment.TickCount64 until which Google is left alone (shared by all requests; Interlocked).
+        private static long _googlePausedUntil;
+
         private static readonly HttpClient Http = new(SubtitlesDebug.CreateHandler()) { Timeout = TimeSpan.FromSeconds(20) };
-        private static readonly ConcurrentDictionary<string, string?> Cache = new();
+        private static readonly ConcurrentDictionary<string, CachedLine> Cache = new();
+
+        /// <summary>A saved answer for one line; Text null = no translation needed or possible.</summary>
+        private readonly record struct CachedLine(string? Text, bool FromUnison);
+
+        /// <summary>How long Google is still left alone; zero when it can be asked.</summary>
+        public static TimeSpan GooglePauseLeft =>
+            TimeSpan.FromMilliseconds(Math.Max(0L, Interlocked.Read(ref _googlePausedUntil) - Environment.TickCount64));
 
         /// <summary>
-        /// Translates every line. Result has the same length as <paramref name="lines"/>;
-        /// an entry is null when the line is empty, already in the target language, or failed.
+        /// Translates every line. DeepL and Microsoft errors are thrown; a Google failure is returned in the result,
+        /// together with the lines that did get translated.
         /// </summary>
-        public static Task<string?[]> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage, CancellationToken ct)
-            => TranslateAsync(lines, targetLanguage, TranslationSettings.Google, ct);
-
-        /// <inheritdoc cref="TranslateAsync(IReadOnlyList{string}, string, CancellationToken)"/>
-        public static async Task<string?[]> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage,
-            TranslationSettings settings, CancellationToken ct)
+        /// <param name="useUnison">YouTube Music songs: ask Unison before Google.</param>
+        public static async Task<TranslationResult> TranslateAsync(IReadOnlyList<string> lines, string targetLanguage,
+            TranslationSettings settings, bool useUnison, CancellationToken ct)
         {
             string cachePrefix = CachePrefix(settings, targetLanguage);
-            var unique = lines
-                .Select(l => l.Trim())
-                .Where(l => l.Length > 0)
-                .Distinct(StringComparer.Ordinal)
-                .Where(l => !Cache.ContainsKey(cachePrefix + l))
-                .ToList();
+            List<string> unique = Unknown(lines, cachePrefix);
+            bool refused = false;
+            Exception? error = null;
 
             if (unique.Count > 0)
             {
@@ -75,31 +100,126 @@ namespace XivMediaPlayer.Lyrics
                         await TranslateMicrosoftAsync(unique, targetLanguage, settings, cachePrefix, ct).ConfigureAwait(false);
                         break;
                     default:
-                        await TranslateGoogleAsync(unique, targetLanguage, cachePrefix, ct).ConfigureAwait(false);
+                        if (useUnison)
+                        {
+                            await TranslateUnisonAsync(lines, targetLanguage, cachePrefix, ct).ConfigureAwait(false);
+                            unique = Unknown(lines, cachePrefix); // only what Unison did not answer
+                        }
+                        try
+                        {
+                            refused = !await TranslateGoogleAsync(unique, targetLanguage, cachePrefix, ct).ConfigureAwait(false);
+                        }
+                        // An HttpClient timeout is an OperationCanceledException too: only a real cancel stops.
+                        catch (Exception ex) when (!ct.IsCancellationRequested)
+                        {
+                            error = ex;
+                            refused = ex is HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests };
+                        }
                         break;
                 }
             }
 
             var result = new string?[lines.Count];
+            bool usedUnison = false;
             for (int i = 0; i < lines.Count; i++)
             {
                 string key = lines[i].Trim();
                 if (key.Length == 0) continue;
-                result[i] = Cache.TryGetValue(cachePrefix + key, out var t) ? t : null;
+                if (!Cache.TryGetValue(cachePrefix + key, out CachedLine saved)) continue;
+                result[i] = saved.Text;
+                usedUnison |= saved.FromUnison && saved.Text != null;
             }
-            return result;
+            return new TranslationResult(result, usedUnison, refused, error);
         }
 
-        private static async Task TranslateGoogleAsync(List<string> unique, string targetLanguage, string cachePrefix, CancellationToken ct)
+        private static List<string> Unknown(IReadOnlyList<string> lines, string cachePrefix) =>
+            lines
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .Where(l => !Cache.ContainsKey(cachePrefix + l))
+                .ToList();
+
+        // ---- Unison (POST /translate: {"lines":[...],"to":"en"}) ----
+
+        /// <summary>
+        /// Sends the whole song in order, repeats included (Unison finds saved songs by all their lines). Lines it
+        /// answered are saved; after any failure they stay unknown and go to Google.
+        /// </summary>
+        private static async Task TranslateUnisonAsync(IReadOnlyList<string> lines, string targetLanguage,
+            string cachePrefix, CancellationToken ct)
+        {
+            var song = lines.Select(l => l.Trim()).Where(l => l.Length > 0 && l.Length <= UnisonMaxLineLength).ToList();
+            foreach (string[] part in song.Chunk(UnisonMaxLines))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (part.All(l => Cache.ContainsKey(cachePrefix + l))) continue;
+                try
+                {
+                    string body = JsonSerializer.Serialize(new { lines = part, to = targetLanguage });
+                    using var content = new StringContent(body, Encoding.UTF8, "application/json");
+                    using HttpResponseMessage response = await LyricsSources.Http
+                        .PostAsync(UnisonTranslateUrl, content, ct).ConfigureAwait(false);
+                    if (response.StatusCode != HttpStatusCode.OK)
+                    {
+                        SubtitlesDebug.Log($"Translation: Unison answered {(int)response.StatusCode}.");
+                        continue;
+                    }
+                    string json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    List<string?> answers = ParseUnisonResponse(json);
+                    if (answers.Count != part.Length)
+                    {
+                        SubtitlesDebug.Log($"Translation: Unison answered {answers.Count} lines for {part.Length}, not used.");
+                        continue;
+                    }
+                    for (int i = 0; i < part.Length; i++)
+                        Store(cachePrefix, part[i], answers[i], fromUnison: true);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    SubtitlesDebug.Error("Translation: Unison failed.", ex);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Reads {"lines":[{"translation":"...","needsTranslation":true}, ...]}; an entry is null when the line
+        /// needs no translation.
+        /// </summary>
+        public static List<string?> ParseUnisonResponse(string json)
+        {
+            var list = new List<string?>();
+            using JsonDocument doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("lines", out JsonElement arr) || arr.ValueKind != JsonValueKind.Array)
+                return list;
+            foreach (JsonElement line in arr.EnumerateArray())
+            {
+                bool needed = !(line.TryGetProperty("needsTranslation", out var n) && n.ValueKind == JsonValueKind.False);
+                list.Add(needed && line.TryGetProperty("translation", out var t) && t.ValueKind == JsonValueKind.String
+                    ? t.GetString()
+                    : null);
+            }
+            return list;
+        }
+
+        // ---- Google ----
+
+        /// <summary>False = Google is paused after a 429 (nothing more was sent). A 429 itself is thrown.</summary>
+        private static async Task<bool> TranslateGoogleAsync(List<string> unique, string targetLanguage, string cachePrefix, CancellationToken ct)
         {
             foreach (List<string> chunk in Chunk(unique))
             {
                 ct.ThrowIfCancellationRequested();
+                if (GooglePauseLeft > TimeSpan.Zero) return false;
                 string combined = string.Join(Separator, chunk);
                 string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto"
                     + $"&tl={Uri.EscapeDataString(targetLanguage)}&dt=t&q={Uri.EscapeDataString(combined)}";
 
-                string json = await Http.GetStringAsync(url, ct).ConfigureAwait(false);
+                using HttpResponseMessage response = await Http.GetAsync(url, ct).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests) PauseGoogle(response.Headers.RetryAfter);
+                response.EnsureSuccessStatusCode();
+                string json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 (string text, string detected) = ParseResponse(json);
 
                 bool alreadyTarget = detected.Length > 0
@@ -109,6 +229,16 @@ namespace XivMediaPlayer.Lyrics
                 for (int i = 0; i < chunk.Count; i++)
                     Store(cachePrefix, chunk[i], split?[i]);
             }
+            return true;
+        }
+
+        /// <summary>10 minutes, or Google's Retry-After if that is longer, at most 1 hour.</summary>
+        private static void PauseGoogle(RetryConditionHeaderValue? retryAfter)
+        {
+            TimeSpan pause = retryAfter?.Delta ?? (retryAfter?.Date - DateTimeOffset.UtcNow) ?? TimeSpan.Zero;
+            if (pause < MinGooglePause) pause = MinGooglePause;
+            if (pause > MaxGooglePause) pause = MaxGooglePause;
+            Interlocked.Exchange(ref _googlePausedUntil, Environment.TickCount64 + (long)pause.TotalMilliseconds);
         }
 
         // ---- DeepL (https://developers.deepl.com/docs/api-reference/translate) ----
@@ -245,12 +375,15 @@ namespace XivMediaPlayer.Lyrics
             return body;
         }
 
-        private static void Store(string cachePrefix, string original, string? translated)
+        private static void Store(string cachePrefix, string original, string? translated, bool fromUnison = false)
         {
             translated = translated?.Trim();
             if (string.IsNullOrEmpty(translated) || string.Equals(translated, original, StringComparison.OrdinalIgnoreCase))
                 translated = null;
-            Cache[cachePrefix + original] = translated;
+            var line = new CachedLine(translated, fromUnison);
+            // A saved translation is never replaced with "no translation".
+            Cache.AddOrUpdate(cachePrefix + original, line,
+                (_, old) => line.Text == null && old.Text != null ? old : line);
         }
 
         private static bool SameLanguage(string detected, string target) =>
