@@ -10,7 +10,7 @@
 - Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing). 0.1.8.8 adds BiniLyrics and uploaded captions as sources for YouTube Music links.
 
 ## What is left
-- TASK007 (0.1.8.9): steady subtitle box, Unison translation and a pause after Google's 429; code review approved, dev build passed (0 errors, 406 warnings); not tested in the game.
+- TASK007 (0.1.8.9): steady subtitle box, Unison translation and a pause after Google's 429; released as testing_0.1.8.9 (0 errors, 406 warnings); not tested in the game.
 - TASK006 (0.1.8.8): released as testing; the tests with a friend are open (including the jump tests not done in 0.1.8.7).
 - TASK005 (0.1.8.7): tested in the game (start, drift, pause, end); jump landing not tested, carried into TASK006.
 - TASK004 (0.1.8.6): tested once in the game; follow-ups in TASK005.

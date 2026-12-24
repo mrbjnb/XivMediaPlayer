@@ -1,10 +1,10 @@
 # Active Context
 
 ## For the human
-- Working on: 0.1.8.9 (TASK007): steady subtitle box and fewer 429s on translation. Code review approved, pushed, dev build passed (0 errors, 406 warnings); not tested in the game.
-- Works now: testing release 0.1.8.8 (the new lyrics work, Refresh twice keeps the place).
-- Blocked / waiting on: your decision on the tag.
-- Next decision you need to make: the tag `testing_0.1.8.9`.
+- Working on: 0.1.8.9 (TASK007): steady subtitle box and fewer 429s on translation. Released as testing_0.1.8.9 (0 errors, 406 warnings); not tested in the game.
+- Works now: the new lyrics and pressing Refresh twice (confirmed on 0.1.8.8).
+- Blocked / waiting on: your in-game test of 0.1.8.9.
+- Next decision you need to make: none until the test.
 
 ## Current focus
 0.1.8.9 on branch `test/room-sync`: the box that follows the TV is placed with the camera the TV is drawn with and keeps its size; with Google chosen, YouTube Music songs are translated by Unison first, and Google is left alone for a while after a 429. `CHANGELOG.md` has the `0.1.8.9` section.
@@ -18,7 +18,7 @@
 0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name, and after the code review a friend follows a host skip near the end. `CHANGELOG.md` has the `0.1.8.5` section.
 
 ## Open tasks
-- TASK007 — in progress — code review approved, build passed; tag and in-game test pending — [record](tasks/TASK007-version-0.1.8.9.md)
+- TASK007 — in progress — released as testing_0.1.8.9; in-game test pending — [record](tasks/TASK007-version-0.1.8.9.md)
 - TASK006 — in progress — released as testing_0.1.8.8, tested in part; tests with a friend open — [record](tasks/TASK006-version-0.1.8.8.md)
 - TASK004 — in progress — tested once in the game; follow-ups in TASK005 — [record](tasks/TASK004-version-0.1.8.6.md)
 - TASK003 — in progress — released as testing_0.1.8.5, tested once in the game; follow-ups in TASK004 — [record](tasks/TASK003-version-0.1.8.5.md)
@@ -31,9 +31,8 @@
 - TASK001 — memory bank — completed 2026-12-15.
 
 ## Next steps
-1. Ask before the tag `testing_0.1.8.9`.
-2. In-game test (TASK007 record), with the tests with a friend still open from 0.1.8.8.
-3. Tick finished items in `Note.txt` (main folder) only after the in-game test.
+1. In-game test (TASK007 record), with the tests with a friend still open from 0.1.8.8.
+2. Tick finished items in `Note.txt` (main folder) only after the in-game test.
 
 ## Decisions to preserve
 - Build only on GitHub; ask before any push and any tag.
