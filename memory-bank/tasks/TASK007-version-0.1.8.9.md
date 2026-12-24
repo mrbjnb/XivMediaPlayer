@@ -6,8 +6,8 @@
 
 ## For the human
 - Goal: the box that follows the TV stays steady, and YouTube Music songs get a translation even when Google refuses.
-- Works: both parts are written as separate commits. Not compiled, not pushed, not tested.
-- Blocked: code review, then your push (the build must show 0 errors and at most 406 warnings), then the tag and the in-game test.
+- Works: code review approved, pushed, dev build passed (0 errors, 406 warnings). Not tested in the game.
+- Blocked: your decision on the tag `testing_0.1.8.9`, then the in-game test.
 - Open question: is the dark edge around the character in front of the TV still visible? (no code for it)
 
 ## Original Request (summarised)
@@ -24,15 +24,15 @@ Approved plan (plan review round 2; plan kept outside the repo), after the user'
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 50% (implemented; code review, build and in-game test pending)
+**Overall Status:** In Progress - 70% (code review approved, build passed; tag and in-game test pending)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
 |----|-------------|--------|---------|-------|
-| 7.1 | Steady subtitle box | Implemented | 2026-12-24 | Not compiled |
-| 7.2 | Unison first, pause after 429 | Implemented | 2026-12-24 | Not compiled; no request sent to Google or Unison |
-| 7.3 | Code review | Not Started | 2026-12-24 | |
-| 7.4 | Push, GitHub build, tag | Not Started | 2026-12-24 | Ask before push and tag |
+| 7.1 | Steady subtitle box | Implemented | 2026-12-24 | Compiles; not tested |
+| 7.2 | Unison first, pause after 429 | Implemented | 2026-12-24 | Compiles; no request sent to Google or Unison |
+| 7.3 | Code review | Completed | 2026-12-24 | Approved, no blocking findings |
+| 7.4 | Push, GitHub build, tag | In Progress | 2026-12-24 | Pushed, build passed; ask before the tag |
 | 7.5 | In-game test (below) | Not Started | 2026-12-24 | |
 
 ## Test
@@ -44,3 +44,5 @@ Approved plan (plan review round 2; plan kept outside the repo), after the user'
 ### 2026-12-24
 - Built the two parts as two commits, plus this memory bank commit. Implemented only.
 - Checked in Unison's source (commit `3ca5e1d`): the request and reply fields of `/translate`, 200 lines and 500 characters per request, 503 when Google limits Unison.
+- Code review approved (`ef0a8d7..cde0f77`). Left for a later version: a "Translation failed" message can show when a cancel and a Google error happen together.
+- Pushed with the user's OK. Dev build run 51544592362: success, 0 errors, 406 warnings.
