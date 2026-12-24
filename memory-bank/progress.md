@@ -1,15 +1,17 @@
 # Progress
 
 ## What works
+- Testing release 0.1.8.8 (dev build 0 errors, 406 warnings): the new lyrics and pressing Refresh twice confirmed in the game.
 - Testing release 0.1.8.4 published (dev build 0 errors, 413 warnings).
 - Tested with three players (0.1.8.4): waiting for the YouTube link, pausing and the loading icon.
 - Host: no lag when pasting; picture looks normal (confirmed by the host, 2026-12-15).
 - One yt-dlp run per link instead of four; byte-range check off the game thread, also for HLS recordings; VLC's visible picture size; whole video with black bars instead of zooming; a video that ends early continues.
 - Room sync (hold, reconnect, jumps, clock sync, host ticks, member icons in the code) has existed since 0.1.8.2; the server side is deployed.
-- Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing). 0.1.8.8 adds BiniLyrics and uploaded captions as sources for YouTube Music links (not tested).
+- Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing). 0.1.8.8 adds BiniLyrics and uploaded captions as sources for YouTube Music links.
 
 ## What is left
-- TASK006 (0.1.8.8): implemented locally (6 parts); code review approved, fix round added; GitHub build and in-game test pending. Includes the jump tests not done in 0.1.8.7.
+- TASK007 (0.1.8.9): steady subtitle box, Unison translation and a pause after Google's 429; implemented, not compiled or tested.
+- TASK006 (0.1.8.8): released as testing; the tests with a friend are open (including the jump tests not done in 0.1.8.7).
 - TASK005 (0.1.8.7): tested in the game (start, drift, pause, end); jump landing not tested, carried into TASK006.
 - TASK004 (0.1.8.6): tested once in the game; follow-ups in TASK005.
 - TASK003 (0.1.8.5): released as testing_0.1.8.5 and tested once in the game; the follow-ups (end of video, skip back, sync log) are in TASK004.
@@ -18,6 +20,10 @@
 - Lag step 2: a helper process to start yt-dlp: on hold (0.1.8.2 froze the game four times per paste; no lag noticed in 0.1.8.3).
 - Freeze of about 1.8 s when the TV first appears after entering a house.
 - Other items: see `Note.txt` in the main folder.
+
+## Known issues (0.1.8.8 test; fixes in 0.1.8.9, not tested)
+- The subtitle box shakes while following the TV.
+- Google refuses the translation with "429 Too Many Requests".
 
 ## Known issues (0.1.8.4 test, 2026-12-16; fixes for the first four are in 0.1.8.5, not tested)
 - Finished videos play again.

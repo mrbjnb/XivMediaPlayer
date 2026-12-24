@@ -8,7 +8,7 @@
 
 ## Build and release (GitHub Actions only; never on the user's PC)
 - Decided 2026-12-11: compile only on GitHub Actions, because local builds lagged the user's PC (short on memory and disk).
-- No automated plugin tests exist. Baseline: dev build run 49502530027, 0 errors, 413 warnings. A change must not add errors or warnings.
+- No automated plugin tests exist. Baseline: dev build run 50735439649, 0 errors, 406 warnings. A change must not add errors or warnings.
 - Push to `test/**`: `Test build (dev plugin)` makes a zip for a Dalamud dev plugin (no release, no `repo.json` change).
 - Tag `testing_<version>`: `Testing Release` publishes a test version and updates `repo.json`. A tag without `testing_` is a normal release (`release.yml`). Write release text under `## <version>` in `CHANGELOG.md` first.
 - Testing release 0.1.8.4 = tag `testing_0.1.8.4` = `737f305`. Normal release is 0.1.7.9.

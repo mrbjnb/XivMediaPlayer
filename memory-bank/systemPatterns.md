@@ -42,3 +42,4 @@
 | 2026-12-15 | Only user actions reach the room; a private video does not control it | Review finding |
 | 2026-12-15 | One yt-dlp run per link (`ResolveOnceAsync`) | Four runs froze the game four times under Wine |
 | 2026-12-15 | Message format lives only in the server's `PROTOCOL.md` | One source of truth |
+| 2026-12-24 | Song lyrics of YouTube Music links may be sent to Unison for translation (Google chosen); captions of normal videos are not | User agreed; Google refuses with 429 |

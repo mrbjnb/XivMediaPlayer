@@ -31,7 +31,7 @@ Written only in the server repo: [PROTOCOL.md](https://github.com/mrbjnb/XivMedi
 ## Build and test
 
 - **Build only on GitHub Actions**, never on the user's PC. There are no automated plugin tests.
-- Push to a `test/**` branch: `Test build (dev plugin)` makes a zip for a Dalamud dev plugin. Baseline: 0 errors, 413 warnings (run 49502530027); a change must not add errors or warnings.
+- Push to a `test/**` branch: `Test build (dev plugin)` makes a zip for a Dalamud dev plugin. Baseline: 0 errors, 406 warnings (run 50735439649); a change must not add errors or warnings.
 - Tag `testing_<version>`: `Testing Release` publishes a test version (updates `repo.json`). Tag without `testing_`: normal release.
 - Check results in the game with the user; tick `Note.txt` items (main folder) only after the in-game test.
 

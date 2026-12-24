@@ -2,13 +2,13 @@
 
 **Status:** In Progress  
 **Added:** 2026-12-21  
-**Updated:** 2026-12-21
+**Updated:** 2026-12-24
 
 ## For the human
 - Goal: six small parts on top of 0.1.8.7: remove a command that did nothing, let the One line subtitle box follow the TV, add two lyric sources for YouTube Music links, stop a video that ended from starting again, give the video window a real Refresh and a Clear button, and measure the edge around things in front of the TV.
-- Works: all six parts are written locally as separate commits, the code review is approved and a fix round is added (not compiled, not pushed, not tested).
-- Blocked: your OK to push `test/room-sync` (starts the dev build; it must show 0 errors and at most 413 warnings), then the in-game test.
-- Next decision: push, later the tag `testing_0.1.8.8`.
+- Works: released as `testing_0.1.8.8` (dev build 0 errors, 406 warnings). In the game: the new lyrics work, and pressing Refresh twice keeps the place.
+- Not right: the box that follows the TV shakes, and translation shows "429 Too Many Requests". Both are fixed in TASK007.
+- Open: the tests with a friend.
 
 ## Original Request (summarised)
 Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; the One line subtitle box should sit on the TV; YouTube Music links should get more lyric sources; a friend's video that had just ended started again while waiting for the host; Refresh did not restart the player and was blocked on a locked TV; the dark edge around things in front of the TV needs a closer measurement.
@@ -23,7 +23,7 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 70% (implemented; code review approved, fix round added; GitHub build and in-game test pending)
+**Overall Status:** In Progress - 80% (released as testing; tested in part; tests with a friend open)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -35,8 +35,8 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 | 6.5 | Part 6: Refresh and Clear | Implemented | 2026-12-21 | Not compiled |
 | 6.6 | Part 2: finer UI snapshot | Implemented | 2026-12-21 | Not compiled; diagnostic only |
 | 6.7 | Code review, fix round (second Refresh keeps its place) | Implemented | 2026-12-21 | Review approved; not compiled |
-| 6.8a | GitHub build, push, tag | Not Started | 2026-12-21 | Ask before push and tag |
-| 6.8 | In-game test (table below) | Not Started | 2026-12-21 | |
+| 6.8a | GitHub build, push, tag | Completed | 2026-12-21 | Tag `testing_0.1.8.8` at `ef0a8d7` |
+| 6.8 | In-game test (table below) | In Progress | 2026-12-24 | Tests with a friend open |
 
 ## Test table
 | Test | Expected |
@@ -65,3 +65,7 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 ### 2026-12-21 (code review round 5)
 - Code review approved with small notes. Fix round added as one commit: a second Refresh while the first reload still loads no longer starts the video at 0:00 (the restart remembers its start time and load number, only when the load number really changed; a queued restart is not queued twice). The stray doc comment above the ended-video log field is fixed. Not compiled, not tested.
 - Test: alone, mid-video, press Refresh twice about 1 s apart: the video comes back at the same place; then play another video: it starts at its own beginning.
+
+### 2026-12-24
+- Release, checked on GitHub: dev build run 50735439649 (0 errors, 406 warnings) and `testing_0.1.8.8` at `ef0a8d7`, both on 2026-12-21.
+- User's test: lyrics work; Refresh twice works; the subtitle box shakes while following the TV; translation shows 429. Tests with a friend (Refresh on a locked TV, skip back, end of a video, Clear) still open. The two problems are in TASK007.
