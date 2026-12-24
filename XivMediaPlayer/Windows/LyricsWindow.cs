@@ -92,6 +92,13 @@ namespace XivMediaPlayer.Windows
         private bool _following;
         private Vector2 _followMin;
         private Vector2 _followMax;
+        // Following: width and text size are kept until the TV's width changes by more than 2% (no flicker).
+        private bool _followKept;
+        private (Vector2 Box, int Font, float Translation) _followSettings;
+        private float _followTvWidth;
+        private float _followScale = 1f;
+        private Vector2 _followSize;
+        private Vector2 _followAnchor; // middle of the TV's bottom edge
         private static readonly Vector2 NormalMinimumSize = new(240, 60);
         private static readonly Vector2 FollowMinimumSize = new(40, 20);
         private Vector2 _appliedSize;
@@ -278,8 +285,9 @@ namespace XivMediaPlayer.Windows
         public override bool DrawConditions()
         {
             var cfg = _plugin.Config;
-            if (!cfg.LyricsEnabled) return false;
-            return PreviewActive || TrackKey.Length > 0;
+            bool visible = cfg.LyricsEnabled && (PreviewActive || TrackKey.Length > 0);
+            if (!visible) _followKept = false;
+            return visible;
         }
 
         public override void PreDraw()
@@ -290,6 +298,7 @@ namespace XivMediaPlayer.Windows
             _following = cfgFollow.LyricsFollowTv && !cfgFollow.LyricsFullView && !PreviewActive && _appliedView == 0
                 && _plugin.TryGetCurrentTvScreenRect(out _followMin, out _followMax);
             if (_following) Flags |= ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoResize;
+            else _followKept = false;
             // A narrow TV needs a smaller minimum than the normal 240 x 60.
             SizeConstraints = new WindowSizeConstraints
             {
@@ -333,11 +342,8 @@ namespace XivMediaPlayer.Windows
             float followScale = 1f;
             if (_following)
             {
-                Vector2 oneLine = BoxSize(false);
-                float tvWidth = _followMax.X - _followMin.X;
-                followScale = Math.Clamp(tvWidth / Math.Max(1f, oneLine.X), 0.4f, 2f);
-                followSize = new Vector2(tvWidth, MathF.Round(oneLine.Y * followScale));
-                followPos = new Vector2(_followMin.X, _followMax.Y - followSize.Y);
+                (followPos, followSize) = FollowBox(cfg);
+                followScale = _followScale;
                 if (cfg.LyricsFreePos == null)
                 {
                     cfg.LyricsFreePos = ImGui.GetWindowPos(); // where the box was before it started to follow
@@ -363,8 +369,14 @@ namespace XivMediaPlayer.Windows
                 DrawFullView(drawList, winPos, winSize, lyrics, cfg, hovered && !locked, showControls);
             else
             {
-                if (_following) ImGui.SetWindowFontScale(followScale);
+                if (_following)
+                {
+                    ImGui.SetWindowFontScale(followScale);
+                    // ImGui cuts the text at the box's place from the last frame: cut at this frame's place instead.
+                    drawList.PushClipRect(followPos, followPos + followSize, false);
+                }
                 DrawOneLine(drawList, winPos, winSize, lyrics, cfg);
+                if (_following) drawList.PopClipRect();
                 ImGui.SetWindowFontScale(1f);
             }
 
@@ -377,6 +389,35 @@ namespace XivMediaPlayer.Windows
             {
                 _sourceComboOpen = false;
             }
+        }
+
+        /// <summary>
+        /// Place and size of the box while it follows the TV: centred on the TV's bottom edge, on whole pixels,
+        /// inside the game window. Also sets <see cref="_followScale"/>.
+        /// </summary>
+        private (Vector2 Pos, Vector2 Size) FollowBox(XivMediaPlayer.Configuration cfg)
+        {
+            Vector2 oneLine = BoxSize(false);
+            float tvWidth = _followMax.X - _followMin.X;
+            var settings = (oneLine, cfg.LyricsFontSizePx, cfg.LyricsTranslationScale);
+            bool fresh = !_followKept || settings != _followSettings;
+            if (fresh || Math.Abs(tvWidth - _followTvWidth) > _followTvWidth * 0.02f)
+            {
+                _followTvWidth = tvWidth;
+                _followScale = Math.Clamp(tvWidth / Math.Max(1f, oneLine.X), 0.4f, 2f);
+                _followSize = new Vector2(MathF.Round(tvWidth), MathF.Round(oneLine.Y * _followScale));
+            }
+            var anchor = new Vector2((_followMin.X + _followMax.X) / 2f, _followMax.Y);
+            if (fresh || Vector2.Distance(anchor, _followAnchor) >= 1f) _followAnchor = anchor;
+            _followKept = true;
+            _followSettings = settings;
+
+            // Inside the game window: move the box first, shrink it only when it is larger than the window.
+            var viewport = ImGui.GetMainViewport();
+            Vector2 size = Vector2.Min(_followSize, viewport.Size);
+            var pos = new Vector2(MathF.Round(_followAnchor.X - (size.X / 2f)), MathF.Round(_followAnchor.Y - size.Y));
+            pos = Vector2.Clamp(pos, viewport.Pos, viewport.Pos + viewport.Size - size);
+            return (pos, size);
         }
 
         // ---------------- One line ----------------

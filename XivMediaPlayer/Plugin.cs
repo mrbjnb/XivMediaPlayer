@@ -184,6 +184,7 @@ namespace XivMediaPlayer
         private bool _translationServerErrorNotified;
 
         private System.Numerics.Matrix4x4? _prevViewProjMatrix = null;
+        private int _prevViewProjFrame = -1; // ImGui frame that saved _prevViewProjMatrix
         private System.Numerics.Vector3? _prevCameraPos = null;
         private System.Numerics.Vector3? _prevCameraForward = null;
         private System.Numerics.Vector3? _prevCameraRight = null;
@@ -583,14 +584,26 @@ namespace XivMediaPlayer
                 var (tl, tr, br, bl) = ResolveTvRenderTransform(tv).Corners;
                 var lo = new System.Numerics.Vector2(float.MaxValue);
                 var hi = new System.Numerics.Vector2(float.MinValue);
+                var viewport = ImGui.GetMainViewport();
+                // The TV is drawn with the previous frame's camera: use the same one, or the box shakes against it.
+                var camera = _prevViewProjFrame == ImGui.GetFrameCount() - 1 ? _prevViewProjMatrix : null;
                 foreach (var corner in new[] { tl, tr, br, bl })
                 {
+                    System.Numerics.Vector2 screen;
+                    if (camera is { } matrix)
+                    {
+                        // Same maths as WorldVideoRenderer.WorldToScreenClamped.
+                        var p = System.Numerics.Vector4.Transform(new System.Numerics.Vector4(corner, 1f), matrix);
+                        if (p.W < 0.1f) return false;
+                        screen = new System.Numerics.Vector2(
+                            viewport.Pos.X + ((p.X / p.W) + 1f) * 0.5f * viewport.Size.X,
+                            viewport.Pos.Y + (1f - (p.Y / p.W)) * 0.5f * viewport.Size.Y);
+                    }
                     // The three-argument call is true for every point in front of the camera, also outside the window.
-                    if (!_gameGui.WorldToScreen(corner, out var screen, out _)) return false;
+                    else if (!_gameGui.WorldToScreen(corner, out screen, out _)) return false;
                     lo = System.Numerics.Vector2.Min(lo, screen);
                     hi = System.Numerics.Vector2.Max(hi, screen);
                 }
-                var viewport = ImGui.GetMainViewport();
                 lo = System.Numerics.Vector2.Max(lo, viewport.Pos);
                 hi = System.Numerics.Vector2.Min(hi, viewport.Pos + viewport.Size);
                 if (hi.X - lo.X < 120f || hi.Y <= lo.Y) return false;
@@ -5782,6 +5795,7 @@ namespace XivMediaPlayer
                     _prevCameraRight = cameraRight;
                     _prevCameraUp = cameraUp;
                     _prevViewProjMatrix = viewProjMatrix;
+                    _prevViewProjFrame = ImGui.GetFrameCount();
 
                     if (screenPlacementEditing)
                     {
