@@ -2452,7 +2452,7 @@ namespace XivMediaPlayer
                         if (once == null && unavailable && isYouTube && !YtDlpManager.IsYouTubeLiveUrlHeuristic(url))
                         {
                             _pluginLog.Warning("[yt-dlp] The video is unavailable.");
-                            FailResolve(resolutionId, () => PrintErrorChat("[Media Player] This video isn't available. It may be removed, or blocked in your region or by your VPN."));
+                            FailResolve(resolutionId, () => PrintErrorChat("[Media Player] This video isn't available. It may be removed, or blocked in your region or by your VPN, or YouTube is limiting this connection: try again later."));
                             return;
                         }
                         if (once == null)
@@ -2607,7 +2607,7 @@ namespace XivMediaPlayer
 
                     if (streamUrls == null || streamUrls.Length == 0 || string.IsNullOrEmpty(streamUrls[0]))
                         {
-                            // YouTube never goes to the browser (it froze the PC) or to direct playback (only the web page).
+                            // YouTube never goes to the browser (the PC froze after it started once) or to direct playback (only the web page).
                             if (isYouTube)
                             {
                                 FailResolve(resolutionId, youTubeLiveProbe == true

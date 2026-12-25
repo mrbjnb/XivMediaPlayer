@@ -1,13 +1,13 @@
 # Active Context
 
 ## For the human
-- Working on: 0.1.8.10 (TASK008): no freeze when a video can't play, Retry button, translation list. Implemented; not built, reviewed or tested.
+- Working on: 0.1.8.10 (TASK008): no freeze when a video can't play, Retry button, translation list, progress bar to the end. Parts 1-3 reviewed; Part 4 not. Nothing compiled or tested.
 - Works now (0.1.8.9, your report): the subtitle box is steady, translation works, the dark edge is no longer seen.
-- Blocked / waiting on: code review.
+- Blocked / waiting on: code review of Part 4 and the text fixes.
 - Next decision you need to make: OK to push for the GitHub build, after the review.
 
 ## Current focus
-0.1.8.10 on branch `test/room-sync`: a YouTube video that can't play gives a message, never starts the hidden browser and does not hold the room; no hidden browser under Wine; Retry is always shown; the translation list has "Automatic" and "Google Translate only". `CHANGELOG.md` has the `0.1.8.10` section.
+0.1.8.10 on branch `test/room-sync`: a YouTube video that can't play gives a message, never starts the hidden browser and does not hold the room; no hidden browser under Wine; Retry is always shown; the translation list has "Automatic" and "Google Translate only"; the progress bar, time and timed lyrics run to the end of the video (built, not compiled, not reviewed, not tested). `CHANGELOG.md` has the `0.1.8.10` section.
 
 0.1.8.9 on branch `test/room-sync`: the box that follows the TV is placed with the camera the TV is drawn with and keeps its size; with Google chosen, YouTube Music songs are translated by Unison first, and Google is left alone for a while after a 429. `CHANGELOG.md` has the `0.1.8.9` section.
 
@@ -20,7 +20,7 @@
 0.1.8.5 on branch `test/room-sync`: cookies removed, one retry after a bot check, finished videos do not play again, Loop works, one good jump for a friend, icon above the name, and after the code review a friend follows a host skip near the end. `CHANGELOG.md` has the `0.1.8.5` section.
 
 ## Open tasks
-- TASK008 — in progress — implemented; review, build and test pending — [record](tasks/TASK008-version-0.1.8.10.md)
+- TASK008 — in progress — Parts 1-3 reviewed; review of Part 4, build and test pending — [record](tasks/TASK008-version-0.1.8.10.md)
 - TASK007 — in progress — released as testing_0.1.8.9; box and translation confirmed; locked-TV Refresh and Clear open — [record](tasks/TASK007-version-0.1.8.9.md)
 - TASK006 — in progress — released as testing_0.1.8.8, tested in part; tests with a friend open — [record](tasks/TASK006-version-0.1.8.8.md)
 - TASK004 — in progress — tested once in the game; follow-ups in TASK005 — [record](tasks/TASK004-version-0.1.8.6.md)
@@ -34,7 +34,7 @@
 - TASK001 — memory bank — completed 2026-12-15.
 
 ## Next steps
-1. Code review of 0.1.8.10, then push (ask first), GitHub build and in-game test (TASK008 record).
+1. Code review of Part 4 and the text fixes, then push (ask first), GitHub build and in-game test (TASK008 record).
 2. Still open with a friend: Refresh on a locked TV and Clear (TASK007).
 3. Tick finished items in `Note.txt` (main folder) only after the in-game test.
 

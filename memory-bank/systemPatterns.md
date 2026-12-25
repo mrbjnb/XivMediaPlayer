@@ -43,4 +43,4 @@
 | 2026-12-15 | One yt-dlp run per link (`ResolveOnceAsync`) | Four runs froze the game four times under Wine |
 | 2026-12-15 | Message format lives only in the server's `PROTOCOL.md` | One source of truth |
 | 2026-12-24 | Song lyrics of YouTube Music links may be sent to Unison for translation (Automatic chosen); captions of normal videos are not | User agreed; Google refuses with 429 |
-| 2026-12-25 | No hidden browser for YouTube links, and none at all under Wine | It froze the PC once and never closes after use; user's decision |
+| 2026-12-25 | No hidden browser for YouTube links, and none at all under Wine | The PC froze after it started once, and it never closes after use; user's decision |

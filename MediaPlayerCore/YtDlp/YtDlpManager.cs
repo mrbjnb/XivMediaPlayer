@@ -814,7 +814,7 @@ namespace MediaPlayerCore.YtDlp
                 && errorText.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>The video is gone or not offered here (removed, or blocked in this region or VPN).</summary>
+        /// <summary>The video is gone or not offered here (removed, blocked in this region or VPN, or YouTube's rate limit).</summary>
         public static bool IsVideoUnavailableError(string? errorText)
         {
             if (string.IsNullOrEmpty(errorText)) return false;

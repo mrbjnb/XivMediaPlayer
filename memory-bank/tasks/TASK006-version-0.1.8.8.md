@@ -54,7 +54,7 @@ Approved plan (plan review round 3). The `/xmpupdate` command updated nothing; t
 
 ## Still open
 - The translation is missing after a plugin reload.
-- The progress bar stops short of the end (VLC's length is longer than what plays). Cosmetic.
+- The progress bar stops short of the end (VLC's clock stops early, the length is right; reason corrected 2026-12-25, fixed in 0.1.8.10, not tested). Cosmetic.
 - The host's own skip also lands early; friends follow with one more jump.
 
 ## Progress Log

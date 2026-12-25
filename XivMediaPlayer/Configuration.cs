@@ -163,7 +163,7 @@ namespace XivMediaPlayer
         /// <summary>The display mode to use (handles old settings).</summary>
         public int GetLyricsDisplayMode() => LyricsDisplayMode is >= 0 and <= 2 ? LyricsDisplayMode : (LyricsShowTranslation ? 0 : 1);
 
-        /// <summary>0 = Google Translate (default, no key), 1 = DeepL, 2 = Microsoft Translator.</summary>
+        /// <summary>0 = Automatic (Unison, then Google; default), 1 = DeepL, 2 = Microsoft Translator, 3 = Google Translate only.</summary>
         public int LyricsTranslationService { get; set; } = 0;
 
         /// <summary>User's own DeepL API key (stored in this settings file on the PC).</summary>

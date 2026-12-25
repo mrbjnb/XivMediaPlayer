@@ -1713,7 +1713,7 @@ namespace XivMediaPlayer
                 if (left > EarlyEndToleranceMs) return;
                 long steady = Math.Min(stream.SteadyStillMs, eligibleMs);
                 long silent = Math.Min(stream.SilentMs, eligibleMs);
-                // A: the time stands still while events keep coming (what is left no longer counts: VLC's length can be longer than what plays).
+                // A: the time stands still while events keep coming (what is left no longer counts: VLC's clock can stop well short of the length although the video plays to the end).
                 if (steady >= EndWatchSteadyExtraMs) stream.ReportMissedEnd("A", steady);
                 else if (silent >= EndWatchSilentMs) stream.ReportMissedEnd("B", silent);
             }

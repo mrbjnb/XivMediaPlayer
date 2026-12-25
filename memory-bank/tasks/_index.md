@@ -1,7 +1,7 @@
 # Tasks Index
 
 ## In Progress
-- [TASK008] Version 0.1.8.10: no freeze when a video can't play, Retry button, translation list - implemented 2026-12-25; review, GitHub build and test pending
+- [TASK008] Version 0.1.8.10: no freeze when a video can't play, Retry button, translation list, progress bar to the end - implemented 2026-12-25; Parts 1-3 reviewed; review of Part 4, GitHub build and test pending
 - [TASK007] Version 0.1.8.9: steady subtitle box, fewer 429s on translation - released as testing_0.1.8.9 (0 errors, 406 warnings); box and translation confirmed; locked-TV Refresh and Clear open
 - [TASK006] Version 0.1.8.8: finer UI snapshot, subtitle box follows the TV, more lyric sources, end and Refresh fixes - released as testing_0.1.8.8 (dev build 0 errors, 406 warnings); lyrics and Refresh confirmed; box shake and 429 go to TASK007; tests with a friend open
 - [TASK004] Version 0.1.8.6: notice the end of a video, better sync log, jump back with the host - released as testing_0.1.8.6 (dev build 0 errors, 413 warnings); tested once in the game; follow-ups in TASK005

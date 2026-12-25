@@ -56,7 +56,7 @@ Release: baseline 0 errors, 413 warnings. Ask before the push and before tag `te
 
 ## Still open
 - The host's own skip or seek also lands up to 7 s early; the host's next tick shows it and friends follow with one more jump. Not fixed.
-- The bar ends about 6 s short (VLC's length is longer than what plays). Cosmetic.
+- The bar ends about 6 s short (VLC's clock stops early, the length is right; reason corrected 2026-12-25, fixed in 0.1.8.10, not tested). Cosmetic.
 - If the thin outline of the letters fades too, lower `NameGlowLow` after the in-game test.
 - The grid size per video is unknown; the measured shortfall covers any size up to 15 s.
 - A landing during a reconnect simply runs out after 15 s (harmless).
