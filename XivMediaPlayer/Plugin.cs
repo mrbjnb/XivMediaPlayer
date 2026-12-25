@@ -2412,7 +2412,8 @@ namespace XivMediaPlayer
                 {
                     _lastStreamURL = url; // Keep the original requested URL (saved and compared with the room), not the raw .m3u8
 
-                    bool isYouTube = url.Contains("youtube.com") || url.Contains("youtu.be");
+                    bool isYouTube = url.Contains("youtube.com", StringComparison.OrdinalIgnoreCase)
+                        || url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase);
                     bool? youTubeLiveProbe = null;
                     MediaPlayerCore.YtDlp.YtDlpMetadata? metadata = null;
                     string[]? streamUrls = null;
@@ -2423,7 +2424,8 @@ namespace XivMediaPlayer
                     if (!_config.EnableSabrProxy)
                     {
                         bool botCheck = false;
-                        var once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true).ConfigureAwait(false);
+                        bool unavailable = false;
+                        var once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true, () => unavailable = true).ConfigureAwait(false);
                         if (resolutionId != _currentResolutionId) return;
                         if (once == null && botCheck)
                         {
@@ -2435,19 +2437,21 @@ namespace XivMediaPlayer
                                 if (resolutionId != _currentResolutionId || _disposed) return;
                             }
                             botCheck = false;
-                            once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true).ConfigureAwait(false);
+                            once = await _ytDlpManager.ResolveOnceAsync(url, () => botCheck = true, () => unavailable = true).ConfigureAwait(false);
                             if (resolutionId != _currentResolutionId || _disposed) return;
                             if (once == null && botCheck)
                             {
                                 _pluginLog.Warning("[yt-dlp] Blocked by YouTube's bot check.");
-                                EnqueueFrameworkAction(() =>
-                                {
-                                    if (_disposed || resolutionId != _currentResolutionId) return;
-                                    PrintErrorChat("[Media Player] YouTube blocked this connection for now (bot check). Try again later.");
-                                    GiveUpOnRoomLoad(); // the room must not wait for us
-                                });
+                                FailResolve(resolutionId, () => PrintErrorChat("[Media Player] YouTube blocked this connection for now (bot check). Try again later."));
                                 return;
                             }
+                        }
+                        // A /live/ link goes on: the older path uses other clients.
+                        if (once == null && unavailable && isYouTube && !YtDlpManager.IsYouTubeLiveUrlHeuristic(url))
+                        {
+                            _pluginLog.Warning("[yt-dlp] The video is unavailable.");
+                            FailResolve(resolutionId, () => PrintErrorChat("[Media Player] This video isn't available. It may be removed, or blocked in your region or by your VPN."));
+                            return;
                         }
                         if (once == null)
                         {
@@ -2601,6 +2605,23 @@ namespace XivMediaPlayer
 
                     if (streamUrls == null || streamUrls.Length == 0 || string.IsNullOrEmpty(streamUrls[0]))
                         {
+                            // YouTube never goes to the browser (it froze the PC) or to direct playback (only the web page).
+                            if (isYouTube)
+                            {
+                                FailResolve(resolutionId, youTubeLiveProbe == true
+                                    ? PrintYouTubeLiveUnsupported
+                                    : () => PrintErrorChat("[Media Player] YouTube gave no video for this link."));
+                                return;
+                            }
+
+                            // The hidden browser does not run under Wine (heavy, and never closes).
+                            if (MediaPlayerCore.StreamProxy.IsRunningUnderWine)
+                            {
+                                PlayDirectAfterResolveFailure(resolutionId, url, audioGameObject, startTimeMs, metadata?.HttpHeaders,
+                                    isAutoSync, "[Media Player] The hidden browser is off on Linux.");
+                                return;
+                            }
+
                             // Fallback to CefSharp for heavily protected sites
                             EnqueueFrameworkAction(() => PrintVerbose("[Media Player] yt-dlp failed. Falling back to embedded browser resolver..."));
 
@@ -2644,15 +2665,7 @@ namespace XivMediaPlayer
                         }
                         else
                         {
-                            if (isYouTube && youTubeLiveProbe == true) EnqueueFrameworkAction(PrintYouTubeLiveUnsupported);
-                            var fallbackHeaders = metadata?.HttpHeaders;
-                            EnqueueFrameworkAction(() =>
-                            {
-                                if (resolutionId != _currentResolutionId) return;
-                                PrintErrorChat("[Media Player] Failed to resolve URL natively. Trying direct playback...");
-                                // Already shared when it was pasted.
-                                TuneIntoStream(url, audioGameObject, startTimeMs, fallbackHeaders, isAutoSync, shareToRoom: false);
-                            });
+                            PlayDirectAfterResolveFailure(resolutionId, url, audioGameObject, startTimeMs, metadata?.HttpHeaders, isAutoSync);
                             return;
                         }
                     }
@@ -2778,6 +2791,30 @@ namespace XivMediaPlayer
                         _resolvingMediaUrl = null;
                     }
                 }
+            });
+        }
+
+        /// <summary>This link can't play here: say why, and don't make the room wait (Refresh tries again).</summary>
+        private void FailResolve(Guid resolutionId, Action message)
+        {
+            EnqueueFrameworkAction(() =>
+            {
+                if (_disposed || resolutionId != _currentResolutionId) return;
+                message();
+                GiveUpOnRoomLoad();
+            });
+        }
+
+        private void PlayDirectAfterResolveFailure(Guid resolutionId, string url, IMediaGameObject audioGameObject, int startTimeMs,
+            Dictionary<string, string>? headers, bool isAutoSync, string? note = null)
+        {
+            EnqueueFrameworkAction(() =>
+            {
+                if (resolutionId != _currentResolutionId) return;
+                if (note != null) PrintVerbose(note);
+                PrintErrorChat("[Media Player] Failed to resolve URL natively. Trying direct playback...");
+                // Already shared when it was pasted.
+                TuneIntoStream(url, audioGameObject, startTimeMs, headers, isAutoSync, shareToRoom: false);
             });
         }
 

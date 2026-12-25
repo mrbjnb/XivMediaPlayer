@@ -814,6 +814,13 @@ namespace MediaPlayerCore.YtDlp
                 && errorText.Contains("not a bot", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>The video is gone or not offered here (removed, or blocked in this region or VPN).</summary>
+        public static bool IsVideoUnavailableError(string? errorText)
+        {
+            if (string.IsNullOrEmpty(errorText)) return false;
+            return errorText.Contains("Video unavailable", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool IsDrmProtectedError(string? errorText)
         {
             if (string.IsNullOrEmpty(errorText)) return false;
@@ -939,9 +946,10 @@ namespace MediaPlayerCore.YtDlp
         /// One yt-dlp run that returns the metadata and the stream links together, instead of the
         /// separate live probe, metadata, link and header runs. Returns null on an error or when
         /// there are no links; the caller then uses the older multi-run path. Sets LastResolvedHttpHeaders.
-        /// onBotCheck is called, before null is returned, when the error is YouTube's bot check.
+        /// onBotCheck is called, before null is returned, when the error is YouTube's bot check;
+        /// onUnavailable likewise when the video is unavailable.
         /// </summary>
-        public async Task<(YtDlpMetadata Metadata, string[] StreamUrls)?> ResolveOnceAsync(string url, Action? onBotCheck = null)
+        public async Task<(YtDlpMetadata Metadata, string[] StreamUrls)?> ResolveOnceAsync(string url, Action? onBotCheck = null, Action? onUnavailable = null)
         {
             if (!IsAvailable())
             {
@@ -1004,6 +1012,7 @@ namespace MediaPlayerCore.YtDlp
             catch (Exception e)
             {
                 if (IsBotCheckError(e.Message)) onBotCheck?.Invoke();
+                if (IsVideoUnavailableError(e.Message)) onUnavailable?.Invoke();
                 // Otherwise the older path runs next and reports a real failure itself.
                 System.Diagnostics.Debug.WriteLine($"[yt-dlp] Single-run resolve failed: {e.Message}");
                 return null;
