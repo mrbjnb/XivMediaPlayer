@@ -10,7 +10,8 @@
 - Lyrics and subtitles box, YouTube captions and YouTube Music lyrics (testing). 0.1.8.8 adds BiniLyrics and uploaded captions as sources for YouTube Music links.
 
 ## What is left
-- TASK007 (0.1.8.9): steady subtitle box, Unison translation and a pause after Google's 429; released as testing_0.1.8.9 (0 errors, 406 warnings); not tested in the game.
+- TASK008 (0.1.8.10): no freeze when a video can't play, Retry button, translation list; implemented, not built or tested.
+- TASK007 (0.1.8.9): released as testing_0.1.8.9; steady box and translation confirmed in the game; locked-TV Refresh and Clear open.
 - TASK006 (0.1.8.8): released as testing; the tests with a friend are open (including the jump tests not done in 0.1.8.7).
 - TASK005 (0.1.8.7): tested in the game (start, drift, pause, end); jump landing not tested, carried into TASK006.
 - TASK004 (0.1.8.6): tested once in the game; follow-ups in TASK005.
@@ -21,7 +22,11 @@
 - Freeze of about 1.8 s when the TV first appears after entering a house.
 - Other items: see `Note.txt` in the main folder.
 
-## Known issues (0.1.8.8 test; fixes in 0.1.8.9, not tested)
+## Known issues (2026-12-25; first one addressed in 0.1.8.10, not tested)
+- A YouTube video that could not play started the hidden browser and the whole PC froze (out of memory possible, not proven).
+- On Windows the hidden browser still stays open after use for other sites (about 2.7 GB measured under Wine).
+
+## Known issues (0.1.8.8 test; fixed in 0.1.8.9, confirmed)
 - The subtitle box shakes while following the TV.
 - Google refuses the translation with "429 Too Many Requests".
 

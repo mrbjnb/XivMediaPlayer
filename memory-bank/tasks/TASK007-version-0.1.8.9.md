@@ -2,13 +2,13 @@
 
 **Status:** In Progress  
 **Added:** 2026-12-24  
-**Updated:** 2026-12-24
+**Updated:** 2026-12-25
 
 ## For the human
 - Goal: the box that follows the TV stays steady, and YouTube Music songs get a translation even when Google refuses.
-- Works: code review approved; released as `testing_0.1.8.9` (0 errors, 406 warnings). Not tested in the game.
-- Blocked: the in-game test.
-- Open question: is the dark edge around the character in front of the TV still visible? (no code for it)
+- Works: released as `testing_0.1.8.9`. In the game (user's report): the box is steady, translation works, the dark edge is no longer seen.
+- Blocked: nothing.
+- Open: Refresh on a locked TV and Clear, with a friend.
 
 ## Original Request (summarised)
 Approved plan (plan review round 2; plan kept outside the repo), after the user's test of 0.1.8.8.
@@ -24,7 +24,7 @@ Approved plan (plan review round 2; plan kept outside the repo), after the user'
 
 ## Progress Tracking
 
-**Overall Status:** In Progress - 80% (released as testing; in-game test pending)
+**Overall Status:** In Progress - 90% (tested in part; two tests with a friend open)
 
 ### Subtasks
 | ID | Description | Status | Updated | Notes |
@@ -33,7 +33,7 @@ Approved plan (plan review round 2; plan kept outside the repo), after the user'
 | 7.2 | Unison first, pause after 429 | Implemented | 2026-12-24 | Compiles; no request sent to Google or Unison |
 | 7.3 | Code review | Completed | 2026-12-24 | Approved, no blocking findings |
 | 7.4 | Push, GitHub build, tag | Completed | 2026-12-24 | Tag `testing_0.1.8.9` at `cde0f77` |
-| 7.5 | In-game test (below) | Not Started | 2026-12-24 | |
+| 7.5 | In-game test (below) | In Progress | 2026-12-25 | Box, translation, skip back and end confirmed; locked-TV Refresh and Clear open |
 
 ## Test
 - Follow the TV: stand still, walk, turn the camera fast. The box stays on the TV, the text does not flicker and is not cut. The size sliders still work.
@@ -47,3 +47,6 @@ Approved plan (plan review round 2; plan kept outside the repo), after the user'
 - Code review approved (`ef0a8d7..cde0f77`). Left for a later version: a "Translation failed" message can show when a cancel and a Google error happen together.
 - Pushed with the user's OK. Dev build run 51544592362: success, 0 errors, 406 warnings.
 - Tagged with the user's OK. Testing Release run 51545246525: success, 0 errors, 406 warnings. Checked: pre-release with both zips and the changelog text; `repo.json` on `main` offers 0.1.8.9 as testing, normal version unchanged (0.1.7.9).
+### 2026-12-25
+- User's results: the box is steady, translation works, the dark edge is no longer seen.
+- A friend's sync log: the skip back was followed, the ended video did not start again. Refresh on a locked TV and Clear are still open.
