@@ -300,7 +300,7 @@ namespace XivMediaPlayer
                 sb.AppendLine($"Installed from: {(_pluginInterface.SourceRepository ?? string.Empty)}");
                 sb.AppendLine($"Exported (UTC): {DateTime.UtcNow:yyyy-MM-dd HH:mm:ss}");
                 sb.AppendLine($"Settings: show subtitles {cfg.LyricsEnabled}, source {XivMediaPlayer.Lyrics.LyricsSources.Name(XivMediaPlayer.Lyrics.LyricsSources.FromConfig(cfg.LyricsSource))}, "
-                    + $"SABR {cfg.EnableSabrProxy}, translation service {cfg.LyricsTranslationService} (0 Google, 1 DeepL, 2 Microsoft), "
+                    + $"SABR {cfg.EnableSabrProxy}, translation service {cfg.LyricsTranslationService} (0 Automatic, 1 DeepL, 2 Microsoft, 3 Google only), "
                     + $"DeepL key {(string.IsNullOrEmpty(cfg.LyricsDeepLApiKey) ? "empty" : "set")}, Microsoft key {(string.IsNullOrEmpty(cfg.LyricsMicrosoftApiKey) ? "empty" : "set")}");
                 sb.AppendLine();
                 List<string> lines = XivMediaPlayer.Lyrics.SubtitlesDebug.Snapshot();

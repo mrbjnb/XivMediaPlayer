@@ -16,15 +16,18 @@ namespace XivMediaPlayer.Lyrics
     /// <summary>Translation services the user can pick in Settings → Lyrics (stored as an int in the config).</summary>
     internal enum TranslationService
     {
-        Google = 0,
+        /// <summary>Unison first for YouTube Music songs, then Google.</summary>
+        Automatic = 0,
         DeepL = 1,
         Microsoft = 2,
+        GoogleOnly = 3,
     }
 
-    /// <summary>The service and the user's own key/region (empty for Google).</summary>
+    /// <summary>The service and the user's own key/region (empty for Automatic and Google only).</summary>
     internal sealed record TranslationSettings(TranslationService Service, string ApiKey, string Region)
     {
-        public static readonly TranslationSettings Google = new(TranslationService.Google, string.Empty, string.Empty);
+        public static readonly TranslationSettings Automatic = new(TranslationService.Automatic, string.Empty, string.Empty);
+        public static readonly TranslationSettings GoogleOnly = new(TranslationService.GoogleOnly, string.Empty, string.Empty);
 
         /// <summary>Changes whenever something that affects the result changes (used to re-translate).</summary>
         public string Fingerprint => $"{(int)Service}|{ApiKey.Trim()}|{Region.Trim()}";
@@ -41,11 +44,11 @@ namespace XivMediaPlayer.Lyrics
 
     /// <summary>
     /// Line-by-line lyric translation.
-    /// - Google (default): Google Translate's free web endpoint (the same one Better Lyrics uses:
+    /// - Google (Automatic, the default, and Google only): Google Translate's free web endpoint (the same one Better Lyrics uses:
     ///   translate_a/single?client=gtx). Lines are joined with a separator so one request carries many
     ///   lines, like Better Lyrics does. Unofficial: it can be slowed down or changed by Google at any time.
     ///   After a 429 nothing is sent to it for 10 minutes or longer.
-    /// - Unison (with Google chosen, YouTube Music songs only): asked first (POST /translate, no key, no video id);
+    /// - Unison (Automatic, YouTube Music songs only): asked first (POST /translate, no key, no video id);
     ///   Google gets the lines Unison did not answer.
     /// - DeepL: official API with the user's own key (POST /v2/translate; Free keys end in ":fx").
     /// - Microsoft Translator: official v3.0 API with the user's own key (+ region for regional keys).

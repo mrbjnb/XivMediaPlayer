@@ -266,7 +266,8 @@ namespace XivMediaPlayer.Windows
         {
             (int)TranslationService.DeepL => new TranslationSettings(TranslationService.DeepL, cfg.LyricsDeepLApiKey ?? string.Empty, string.Empty),
             (int)TranslationService.Microsoft => new TranslationSettings(TranslationService.Microsoft, cfg.LyricsMicrosoftApiKey ?? string.Empty, cfg.LyricsMicrosoftRegion ?? string.Empty),
-            _ => TranslationSettings.Google,
+            (int)TranslationService.GoogleOnly => TranslationSettings.GoogleOnly,
+            _ => TranslationSettings.Automatic, // also unknown numbers
         };
 
         /// <summary>

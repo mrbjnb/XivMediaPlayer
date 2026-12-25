@@ -5,6 +5,7 @@ Write the changes under `## <version>` before tagging a release. The release use
 ## 0.1.8.10
 - Fixed: a YouTube video that can't play (removed, or blocked in your region or by your VPN) now gives a chat message and the room does not wait for it. YouTube links never start the hidden browser any more, and on Linux it never starts at all
 - Subtitles: the Retry button is always in the box's hover row, with a 15 s wait after a click. It also ends the pause after Google's "429 Too Many Requests"
+- Translation service: "Automatic (Unison, then Google)" is what "Google Translate" did before and stays selected. New: "Google Translate only", which never asks Unison
 
 ## 0.1.8.9
 - Fixed: the subtitle box that follows the TV stays steady: it no longer shakes against the TV, the text no longer changes size all the time and is no longer cut while the box moves

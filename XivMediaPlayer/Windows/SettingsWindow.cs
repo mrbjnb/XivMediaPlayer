@@ -424,7 +424,15 @@ namespace XivMediaPlayer.Windows
         }
 
         // Subtitles / lyrics (fork: NhaUwU). Translation targets: XivMediaPlayer.Lyrics.LyricsLanguages (Latin letters only).
-        private static readonly string[] LyricsServiceNames = { "Google Translate", "DeepL", "Microsoft Translator" };
+        // In list order; the saved number of each entry is in LyricsServiceValues.
+        private static readonly string[] LyricsServiceNames = { "Automatic (Unison, then Google)", "Google Translate only", "DeepL", "Microsoft Translator" };
+        private static readonly XivMediaPlayer.Lyrics.TranslationService[] LyricsServiceValues =
+        {
+            XivMediaPlayer.Lyrics.TranslationService.Automatic,
+            XivMediaPlayer.Lyrics.TranslationService.GoogleOnly,
+            XivMediaPlayer.Lyrics.TranslationService.DeepL,
+            XivMediaPlayer.Lyrics.TranslationService.Microsoft,
+        };
 
         private static void OpenUrl(string url)
         {
@@ -572,11 +580,23 @@ namespace XivMediaPlayer.Windows
                 cfg.Save();
             }
 
-            int service = Math.Clamp(cfg.LyricsTranslationService, 0, LyricsServiceNames.Length - 1);
-            if (ImGui.Combo(Localize("Translation service"), ref service, LyricsServiceNames, LyricsServiceNames.Length))
+            // Unknown saved numbers count as Automatic (first in the list).
+            int service = cfg.LyricsTranslationService;
+            int selected = Math.Max(0, Array.FindIndex(LyricsServiceValues, v => (int)v == service));
+            if (ImGui.BeginCombo(Localize("Translation service"), LyricsServiceNames[selected]))
             {
-                cfg.LyricsTranslationService = service;
-                cfg.Save();
+                for (int i = 0; i < LyricsServiceNames.Length; i++)
+                {
+                    if (ImGui.Selectable(LyricsServiceNames[i] + "##lyrservice" + i, i == selected))
+                    {
+                        service = (int)LyricsServiceValues[i];
+                        cfg.LyricsTranslationService = service;
+                        cfg.Save();
+                    }
+                    if (LyricsServiceValues[i] == XivMediaPlayer.Lyrics.TranslationService.Automatic && ImGui.IsItemHovered())
+                        ImGui.SetTooltip(Localize("YouTube Music songs: Unison first, then Google. Subtitles of other videos: Google only."));
+                }
+                ImGui.EndCombo();
             }
 
             if (service == 1) // DeepL

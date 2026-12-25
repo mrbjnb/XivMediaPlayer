@@ -175,7 +175,7 @@ namespace XivMediaPlayer.Lyrics
                 var tcts = new CancellationTokenSource();
                 _translateCts = tcts;
                 int generation = _generation;
-                bool useUnison = track.IsYouTubeMusic;
+                bool useUnison = track.IsYouTubeMusic && translation.Service == TranslationService.Automatic;
                 _ = Task.Run(() => TranslateAsync(cur, generation, targetLanguage, translation, useUnison, tcts.Token));
             }
             else if (!wantTranslation)
@@ -410,7 +410,7 @@ namespace XivMediaPlayer.Lyrics
             {
                 var texts = found.Lines.Select(l => l.Text).ToList();
                 SubtitlesDebug.Log($"Translation: {translation.Service} → {targetLanguage}, {texts.Count(x => x.Trim().Length > 0)} lines, "
-                    + $"key {(translation.Service == TranslationService.Google ? "not needed" : translation.ApiKey.Length > 0 ? "set" : "MISSING")}.");
+                    + $"key {(translation.Service is TranslationService.Automatic or TranslationService.GoogleOnly ? "not needed" : translation.ApiKey.Length > 0 ? "set" : "MISSING")}.");
                 bool refused = await TranslateOnceAsync(found, texts, generation, targetLanguage, translation, useUnison, ct)
                     .ConfigureAwait(false);
                 if (!refused) return;
