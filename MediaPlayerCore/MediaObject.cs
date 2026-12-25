@@ -212,7 +212,12 @@ namespace MediaPlayerCore {
       if (since != 0) Interlocked.Exchange(ref _lastBufferingMs, Environment.TickCount64 - since);
     }
 
+    // Goes up right after every place that sets the player's time, so the display clock starts again from it.
+    private int _timeSetCount;
+    public int TimeSetCount => Volatile.Read(ref _timeSetCount);
+
     private void ResetTimeTracking(long startTimeMs) {
+      Interlocked.Increment(ref _timeSetCount);
       Interlocked.Exchange(ref _bufferingSince, 0);
       Interlocked.Exchange(ref _lastBufferingMs, 0);
       Interlocked.Exchange(ref _lastKnownTimeMs, Math.Max(0, startTimeMs));
@@ -440,6 +445,7 @@ namespace MediaPlayerCore {
       {
         SeekLog("resume seek (SABR)", Interlocked.Read(ref _lastKnownTimeMs), seekMs, "sent");
         _vlcPlayer.Time = seekMs;
+        Interlocked.Increment(ref _timeSetCount);
         _bufferedWaveProvider?.ClearBuffer();
         if (_vlcPlayer.State == LibVLCSharp.Shared.VLCState.Paused
           && !(_parent.ShouldStayPaused?.Invoke() ?? false))
@@ -536,6 +542,7 @@ namespace MediaPlayerCore {
             Interlocked.Exchange(ref _landFromMs, fromMs);
             SeekLog(reason, fromMs, value, "sent");
             _vlcPlayer.Time = value;
+            Interlocked.Increment(ref _timeSetCount);
             _bufferedWaveProvider?.ClearBuffer();
           }
         }
@@ -906,6 +913,7 @@ namespace MediaPlayerCore {
                               if (_vlcPlayer != null) {
                                   SeekLog("start seek", Interlocked.Read(ref _lastKnownTimeMs), exactSeekMs, "sent");
                                   _vlcPlayer.Time = exactSeekMs;
+                                  Interlocked.Increment(ref _timeSetCount);
                                   _bufferedWaveProvider?.ClearBuffer();
                               }
                           exactSeekMs = 0;
@@ -1044,6 +1052,7 @@ namespace MediaPlayerCore {
                             if (_vlcPlayer != null && !_disposed) {
                                 SeekLog("start seek", Interlocked.Read(ref _lastKnownTimeMs), exactSeekMs, "sent");
                                 _vlcPlayer.Time = exactSeekMs;
+                                Interlocked.Increment(ref _timeSetCount);
                                 _bufferedWaveProvider?.ClearBuffer();
                             }
                           exactSeekMs = 0;

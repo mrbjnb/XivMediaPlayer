@@ -302,7 +302,7 @@ namespace XivMediaPlayer.Windows {
               _isDraggingSeek = false;
             }
 
-            long displayTime = _isDraggingSeek ? (long)(progress * durationMs) : activeStream.Time;
+            long displayTime = _isDraggingSeek ? (long)(progress * durationMs) : _plugin.GetDisplayTimeMs();
             ImGui.Text(FormatTimeCode(displayTime) + " / " + FormatTimeCode(durationMs));
           }
         }

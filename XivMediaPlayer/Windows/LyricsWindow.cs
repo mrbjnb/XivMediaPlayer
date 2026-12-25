@@ -1011,7 +1011,7 @@ namespace XivMediaPlayer.Windows
         {
             var stream = _plugin.MediaManager?.ActiveStream;
             if (stream == null) return 0;
-            long raw = stream.Time;
+            long raw = _plugin.GetDisplayTimeMs();
             long now = Environment.TickCount64;
             if (raw != _lastRawTimeMs)
             {

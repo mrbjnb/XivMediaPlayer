@@ -1149,6 +1149,8 @@ namespace XivMediaPlayer
             MarkUpdateStep("UpdateRoomSync");
             UpdateEndWatch(); // not inside UpdateRoomSync: that returns early without a room
             MarkUpdateStep("UpdateEndWatch");
+            UpdateDisplayClock();
+            MarkUpdateStep("UpdateDisplayClock");
 
             // Sync Polling Loop (TV placements only; media sync is live now)
             if (IsMediaSyncLocation(LocationKey))
@@ -6618,7 +6620,7 @@ namespace XivMediaPlayer
                 return;
             }
 
-            long timeMs = activeStream?.Time ?? 0;
+            long timeMs = GetDisplayTimeMs();
             long seekableMs = GetMaxSeekTimeMs();
 
             playbackProgress = Math.Clamp(timeMs / (float)durationMs, 0f, 1f);
@@ -6708,6 +6710,113 @@ namespace XivMediaPlayer
             }
 
             return metadataLength;
+        }
+
+        // ---------- display clock: VLC's time often stops some seconds before the picture does ----------
+
+        private const long DisplayClockWindowMs = 15000;
+        private const long DisplayClockBackMs = 250;
+        private const long DisplayClockFrameMs = 2000;
+        private long _displayTimeMs; // the finished value; the draw code reads only this (Interlocked)
+        private MediaPlayerCore.MediaObject? _displayStream;
+        private int _displayTimeSetCount;
+        private long _displayVlcMs = -1; // VLC's time at the last update; -1 = start again from it
+        private long _displayLastTick;
+        private bool _displayMayAdd;
+        private ulong _displayFrameCount;
+        private long _displayFrameTick;
+
+        /// <summary>
+        /// Playback time for the seek bars, the time text and the timed lyrics only. Room sync, seeking, saved
+        /// positions and the end check keep VLC's own time.
+        /// </summary>
+        public long GetDisplayTimeMs() => Interlocked.Read(ref _displayTimeMs);
+
+        /// <summary>
+        /// Once per framework update. Normally VLC's time. In the last 15 s, while pictures still arrive and VLC's
+        /// time does not move, the time that passes is added, never above the length.
+        /// </summary>
+        private void UpdateDisplayClock()
+        {
+            long now = Environment.TickCount64;
+            long gap = now - _displayLastTick;
+            _displayLastTick = now;
+            bool mayAddBefore = _displayMayAdd;
+            _displayMayAdd = false;
+            try
+            {
+                var stream = _mediaManager?.ActiveStream;
+                if (stream == null)
+                {
+                    _displayStream = null;
+                    Interlocked.Exchange(ref _displayTimeMs, 0);
+                    return;
+                }
+
+                // The counter before the time: a seek between the two is then seen at the next update.
+                int timeSetCount = stream.TimeSetCount;
+                bool restart = !ReferenceEquals(stream, _displayStream) || timeSetCount != _displayTimeSetCount;
+                if (!ReferenceEquals(stream, _displayStream))
+                {
+                    _displayFrameCount = _mediaManager!.LastFrameCount;
+                    _displayFrameTick = 0;
+                }
+                else if (_displayFrameCount != _mediaManager!.LastFrameCount)
+                {
+                    _displayFrameCount = _mediaManager.LastFrameCount;
+                    _displayFrameTick = now;
+                }
+                _displayStream = stream;
+                _displayTimeSetCount = timeSetCount;
+
+                long vlc = stream.Time;
+                long previousVlc = _displayVlcMs;
+                _displayVlcMs = vlc;
+
+                // While VLC stops or switches media its state is not asked; the shown value just stays.
+                bool busy = stream.IsVlcBusy;
+                var state = busy ? LibVLCSharp.Shared.VLCState.NothingSpecial : stream.VlcState;
+                long length = GetPlaybackDurationMs();
+                if (_lastStreamIsLive || length <= 0
+                    || (!busy && state != LibVLCSharp.Shared.VLCState.Playing && state != LibVLCSharp.Shared.VLCState.Paused))
+                {
+                    _displayVlcMs = -1;
+                    Interlocked.Exchange(ref _displayTimeMs, vlc);
+                    return;
+                }
+
+                // A time below VLC's own last one is a skip back (or a late event from before one).
+                if (restart || previousVlc < 0 || vlc < previousVlc - DisplayClockBackMs)
+                {
+                    Interlocked.Exchange(ref _displayTimeMs, vlc);
+                    return;
+                }
+
+                bool mayAdd = state == LibVLCSharp.Shared.VLCState.Playing
+                    && length - vlc <= DisplayClockWindowMs
+                    && !stream.IsBuffering
+                    && !stream.IsPendingResumeSeek && !stream.IsStartSeekPending
+                    && stream.PlayedMs > 0
+                    && !_isIntentionallyPaused && !_roomHoldsPlayback && !_roomStartPending && !_isResolvingMedia
+                    && _roomJumpTargetMs == null
+                    && _displayFrameTick != 0 && now - _displayFrameTick <= DisplayClockFrameMs
+                    && !(YtDlpManager.IsSabrLocalFile(stream.SoundPath) && _ytDlpManager?.IsSabrDownloadActiveForPath(stream.SoundPath) == true);
+                _displayMayAdd = mayAdd;
+
+                long shown = Interlocked.Read(ref _displayTimeMs);
+                // A time that moved but is still below the shown value is a late one: keep counting.
+                bool vlcBehind = vlc == previousVlc || vlc < shown;
+                long next = Math.Max(shown, vlc);
+                if (mayAdd && mayAddBefore && vlcBehind && gap <= EndWatchMaxGapMs)
+                {
+                    next = Math.Max(next, Math.Min(shown + gap, length));
+                }
+                Interlocked.Exchange(ref _displayTimeMs, next);
+            }
+            catch
+            {
+                // A stream being torn down: the shown value stays. Not logged, this runs every frame.
+            }
         }
 
         /// <summary>
