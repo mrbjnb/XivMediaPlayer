@@ -424,6 +424,10 @@ namespace XivMediaPlayer.Lyrics
             catch (OperationCanceledException)
             {
             }
+            // A Google error at the moment of a cancel is not a failure to show.
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+            }
             catch (Exception ex)
             {
                 _logWarning(ex, "[Lyrics] Translation failed.");

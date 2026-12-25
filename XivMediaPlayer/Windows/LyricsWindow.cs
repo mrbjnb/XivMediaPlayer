@@ -834,11 +834,7 @@ namespace XivMediaPlayer.Windows
                 ImGui.Checkbox("Auto-scroll##lyr", ref _autoScroll);
             }
 
-            if (lyrics.Status == LyricsStatus.Error || lyrics.Status == LyricsStatus.NotFound)
-            {
-                NextItem(SmallButtonWidth("Retry"));
-                if (ImGui.SmallButton("Retry##lyr")) _service.Reload();
-            }
+            DrawRetryButton();
             NextItem(SmallButtonWidth("Lock"));
             if (ImGui.SmallButton("Lock##lyr"))
             {
@@ -849,6 +845,31 @@ namespace XivMediaPlayer.Windows
             if (ImGui.IsItemHovered()) ImGui.SetTooltip("Lock the box in place and let clicks go through it.\nUnlock in /media → Subtitles.");
             NextItem(SmallButtonWidth("Settings"));
             if (ImGui.SmallButton("Settings##lyr")) _plugin.OpenSettingsWindow();
+        }
+
+        private const int RetryWaitMs = 15000;
+        private long _retryReadyAt; // Environment.TickCount64; kept when the song changes
+
+        /// <summary>Search and translate again; grey for 15 s after a click, and when nothing is playing.</summary>
+        private void DrawRetryButton()
+        {
+            long left = _retryReadyAt - Environment.TickCount64;
+            string label = left > 0 ? $"Retry ({(left + 999) / 1000})" : "Retry";
+            // Same width with and without the countdown: the text is centred by the side padding.
+            float width = SmallButtonWidth("Retry (88)");
+            NextItem(width);
+            bool disabled = left > 0 || TrackKey.Length == 0;
+            var padding = new Vector2((width - ImGui.CalcTextSize(label).X) / 2f, ImGui.GetStyle().FramePadding.Y);
+            if (disabled) ImGui.BeginDisabled();
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, padding);
+            if (ImGui.SmallButton(label + "###lyrretry"))
+            {
+                _retryReadyAt = Environment.TickCount64 + RetryWaitMs;
+                LyricsTranslator.EndGooglePause();
+                _service.Reload();
+            }
+            ImGui.PopStyleVar();
+            if (disabled) ImGui.EndDisabled();
         }
 
         /// <summary>One half of the One line | Full lyrics switch; the active half is highlighted.</summary>

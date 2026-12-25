@@ -76,6 +76,9 @@ namespace XivMediaPlayer.Lyrics
         public static TimeSpan GooglePauseLeft =>
             TimeSpan.FromMilliseconds(Math.Max(0L, Interlocked.Read(ref _googlePausedUntil) - Environment.TickCount64));
 
+        /// <summary>The Retry button: ask Google again now. A new 429 starts a new pause.</summary>
+        public static void EndGooglePause() => Interlocked.Exchange(ref _googlePausedUntil, 0);
+
         /// <summary>
         /// Translates every line. DeepL and Microsoft errors are thrown; a Google failure is returned in the result,
         /// together with the lines that did get translated.
